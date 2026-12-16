@@ -133,7 +133,8 @@ follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 # dask's public API is largely untyped.
-module = ["dafits.chunks", "dafits.graph", "dafits.hdulist", "dafits.zarr", "tests.*"]
+module = ["dafits.chunks", "dafits.graph", "dafits.hdulist", "dafits.xarray",
+  "dafits.zarr", "tests.*"]
 disallow_untyped_calls = false
 warn_return_any = false
 
