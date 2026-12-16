@@ -285,23 +285,6 @@ all = [
     { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "zarr", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-dev = [
-    { name = "dask", extra = ["dataframe"] },
-    { name = "distributed" },
-    { name = "fsspec" },
-    { name = "mypy" },
-    { name = "prek" },
-    { name = "pytest" },
-    { name = "pytest-cov" },
-    { name = "pytest-xdist" },
-    { name = "ruff" },
-    { name = "ty" },
-    { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "xarray", version = "2026.12.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "xradio", marker = "python_full_version < '3.15'" },
-    { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "zarr", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-]
 remote = [
     { name = "fsspec" },
 ]
@@ -317,34 +300,49 @@ zarr = [
     { name = "zarr", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "dafits", extra = ["all"] },
+    { name = "distributed" },
+    { name = "mypy" },
+    { name = "prek" },
+    { name = "pytest" },
+    { name = "pytest-cov" },
+    { name = "pytest-xdist" },
+    { name = "ruff" },
+    { name = "ty" },
+    { name = "xradio", marker = "python_full_version < '3.15'" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "astropy", specifier = ">=6" },
     { name = "dask", extras = ["array"], specifier = ">=2024.1" },
     { name = "dask", extras = ["dataframe"], marker = "extra == 'all'", specifier = ">=2024.1" },
-    { name = "dask", extras = ["dataframe"], marker = "extra == 'dev'", specifier = ">=2024.1" },
     { name = "dask", extras = ["dataframe"], marker = "extra == 'tables'", specifier = ">=2024.1" },
-    { name = "distributed", marker = "extra == 'dev'" },
     { name = "fsspec", marker = "extra == 'all'", specifier = ">=2024.2" },
-    { name = "fsspec", marker = "extra == 'dev'", specifier = ">=2024.2" },
     { name = "fsspec", marker = "extra == 'remote'", specifier = ">=2024.2" },
-    { name = "mypy", marker = "extra == 'dev'" },
     { name = "numpy", specifier = ">=1.24" },
-    { name = "prek", marker = "extra == 'dev'" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=6" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=3" },
-    { name = "pytest-xdist", marker = "extra == 'dev'" },
-    { name = "ruff", marker = "extra == 'dev'" },
-    { name = "ty", marker = "extra == 'dev'" },
     { name = "xarray", marker = "extra == 'all'", specifier = ">=2024.1" },
-    { name = "xarray", marker = "extra == 'dev'", specifier = ">=2024.1" },
     { name = "xarray", marker = "extra == 'xarray'", specifier = ">=2024.1" },
-    { name = "xradio", marker = "python_full_version < '3.15' and extra == 'dev'", specifier = ">=1.4" },
     { name = "zarr", marker = "extra == 'all'", specifier = ">=3" },
-    { name = "zarr", marker = "extra == 'dev'", specifier = ">=3" },
     { name = "zarr", marker = "extra == 'zarr'", specifier = ">=3" },
 ]
-provides-extras = ["all", "dev", "remote", "tables", "xarray", "zarr"]
+provides-extras = ["all", "remote", "tables", "xarray", "zarr"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "dafits", extras = ["all"] },
+    { name = "distributed" },
+    { name = "mypy" },
+    { name = "prek" },
+    { name = "pytest", specifier = ">=6" },
+    { name = "pytest-cov", specifier = ">=3" },
+    { name = "pytest-xdist" },
+    { name = "ruff" },
+    { name = "ty" },
+    { name = "xradio", marker = "python_full_version < '3.15'", specifier = ">=1.4" },
+]
 
 [[package]]
 name = "dask"

@@ -50,6 +50,8 @@ xarray = [
 all = [
   "dafits[zarr,remote,tables,xarray]",
 ]
+
+[dependency-groups]
 dev = [
   "dafits[all]",
   "distributed",
@@ -130,8 +132,8 @@ ignore_missing_imports = true
 follow_imports = "skip"
 
 [[tool.mypy.overrides]]
-# dask.array's public API is largely untyped.
-module = ["dafits.read", "dafits.write", "dafits.zarr", "tests.*"]
+# dask's public API is largely untyped.
+module = ["dafits.chunks", "dafits.graph", "dafits.hdulist", "tests.*"]
 disallow_untyped_calls = false
 warn_return_any = false
 

@@ -1,0 +1,293 @@
+"""The astropy mirror: dafits must read and write what astropy does, lazily."""
+
+from __future__ import annotations
+
+import pickle
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import dafits
+import dask.array as da
+import numpy as np
+import pytest
+from astropy.io import fits
+from dafits.chunks import choose_chunks, resolve_axes
+from dafits.core.regions import find_box, plan_runs
+from dask.callbacks import Callback
+
+from .conftest import values_of, wcs_header
+
+
+def count_computes(function: Callable[[], Any]) -> int:
+    """Run a function and count the dask computations it starts."""
+    started: list[int] = []
+
+    class Count(Callback):
+        def _start(self, dsk: Any) -> None:
+            started.append(len(dsk))
+
+    with Count():
+        function()
+    return len(started)
+
+
+@pytest.mark.parametrize(
+    "dtype", ["float32", "int16", "uint16", "int8", "uint8", "float64"]
+)
+def test_open_matches_astropy(dtype: str, write_fits: Callable[..., Path]) -> None:
+    """Data, dtype and header match astropy's once it has read the data."""
+    data = values_of(dtype, (2, 5, 6, 7))
+    path = write_fits(data, header=wcs_header(4))
+    with dafits.open(path) as lazy, fits.open(path) as reference:
+        assert isinstance(lazy, dafits.HDUList)
+        assert isinstance(lazy[0].data, da.Array)
+        expected = reference[0].data
+        assert lazy[0].data.dtype == expected.dtype.newbyteorder("=")
+        np.testing.assert_array_equal(lazy[0].data.compute(), expected)
+        assert lazy[0].header == reference[0].header
+
+
+def test_scaled_header_matches_astropy(tmp_path: Path) -> None:
+    """A scaled image's header changes as astropy changes it on reading the data."""
+    hdu = fits.PrimaryHDU(values_of("float32", (4, 5)) / 1e3)
+    hdu.scale("int16", bscale=1e-3, bzero=1.5)
+    path = tmp_path / "scaled.fits"
+    hdu.writeto(path)
+    with dafits.open(path) as lazy, fits.open(path) as reference:
+        expected = reference[0].data
+        np.testing.assert_array_equal(lazy[0].data.compute(), expected)
+        assert lazy[0].header == reference[0].header
+
+
+def test_open_reads_nothing(write_fits: Callable[..., Path]) -> None:
+    """Opening, inspecting and slicing start no computation."""
+    path = write_fits(values_of("float32", (8, 32, 32)))
+
+    def inspect() -> None:
+        with dafits.open(path) as hdul:
+            hdul.info(output=False)
+            _ = hdul[0].data[2:4, 5].shape
+            hdul.verify("silentfix")
+
+    assert count_computes(inspect) == 0
+
+
+def test_graph_is_one_small_layer(write_fits: Callable[..., Path]) -> None:
+    """One layer of tasks that carry a location, not data."""
+    path = write_fits(values_of("float32", (64, 64, 64)))
+    data = dafits.getdata(path, chunks=(1, 64, 64))
+    assert data.numblocks == (64, 1, 1)
+    assert len(data.dask.layers) == 1
+    assert len(pickle.dumps(dict(data.__dask_graph__()))) < data.nbytes / 20
+
+
+def test_task_names_follow_the_file(write_fits: Callable[..., Path]) -> None:
+    """The same file read twice shares tasks; a rewritten one does not."""
+    path = write_fits(values_of("float32", (4, 8)))
+    first, again = dafits.getdata(path), dafits.getdata(path)
+    assert first.name == again.name
+    write_fits(values_of("float32", (4, 8), seed=5))
+    assert dafits.getdata(path).name != first.name
+
+
+def test_getdata_finds_extensions_as_astropy_does(tmp_path: Path) -> None:
+    """No extension means the primary, or the first extension when the primary is empty."""
+    data = values_of("int32", (3, 4))
+    path = tmp_path / "ext.fits"
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(data, name="SCI")]).writeto(path)
+    cases: list[tuple[tuple[Any, ...], dict[str, Any]]] = [
+        ((), {}),
+        ((1,), {}),
+        (("SCI",), {}),
+        (("SCI", 1), {}),
+        ((), {"ext": 1}),
+        ((), {"extname": "SCI"}),
+    ]
+    for args, kwargs in cases:
+        np.testing.assert_array_equal(
+            dafits.getdata(path, *args, **kwargs).compute(), data
+        )
+    _, header = dafits.getdata(path, header=True)
+    assert header["EXTNAME"] == "SCI"
+    empty = tmp_path / "empty.fits"
+    fits.PrimaryHDU().writeto(empty)
+    with pytest.raises(IndexError, match="No data in Primary HDU"):
+        dafits.getdata(empty)
+
+
+def test_tables_stay_astropys(tmp_path: Path) -> None:
+    """Table HDUs come back as astropy reads them, loaded before the file closes."""
+    table = fits.BinTableHDU.from_columns(
+        [fits.Column(name="Flux", format="E", array=np.arange(4.0))]
+    )
+    path = tmp_path / "t.fits"
+    fits.HDUList([fits.PrimaryHDU(), table]).writeto(path)
+    data = dafits.getdata(path, 1, upper=True)
+    np.testing.assert_array_equal(data["FLUX"], np.arange(4.0))
+
+
+def test_compressed_open_aligns_chunks_to_tiles(tmp_path: Path) -> None:
+    """Compressed images read through astropy, in chunks of whole tiles."""
+    data = values_of("int32", (6, 40, 30))
+    path = tmp_path / "c.fits"
+    comp = fits.CompImageHDU(data, compression_type="RICE_1", tile_shape=(1, 8, 30))
+    fits.HDUList([fits.PrimaryHDU(), comp]).writeto(path)
+    with dafits.open(path, chunks={1: 12}) as hdul:
+        lazy = hdul[1].data
+        np.testing.assert_array_equal(lazy.compute(), data)
+    auto = dafits.getdata(path, 1)
+    assert all(size % 8 == 0 for size in auto.chunks[1][:-1])
+
+
+def test_whole_axes_by_name(write_fits: Callable[..., Path]) -> None:
+    """A CTYPE name keeps that axis whole, and an unknown one is refused."""
+    path = write_fits(values_of("float32", (1, 12, 50, 40)), header=wcs_header(4))
+    data = dafits.getdata(path, whole_axes=["FREQ"], chunks="auto")
+    assert data.chunks[1] == (12,)
+    with pytest.raises(ValueError, match="matches 0"):
+        dafits.getdata(path, whole_axes=["VELO"])
+
+
+def test_auto_chunks_are_contiguous() -> None:
+    """Auto chunks fill from the last axis, so a block is one run of bytes."""
+    shape = (100, 200, 300)
+    chunks = choose_chunks(shape, "float32", target_bytes=4 * 300 * 200 * 7)
+    assert chunks == (7, 200, 300)
+    box = find_box(tuple(slice(0, c) for c in chunks), shape)
+    assert len(plan_runs(shape, box, 4, 0).offsets) == 1
+    banded = choose_chunks(
+        shape, "float32", target_bytes=4 * 100 * 300 * 3, whole_axes=[0]
+    )
+    assert banded == (100, 3, 300)
+    assert resolve_axes([-1, 0], 3) == (2, 0)
+
+
+def test_unsupported_modes_and_objects(write_fits: Callable[..., Path]) -> None:
+    path = write_fits(values_of("float32", (2, 2)))
+    with pytest.raises(NotImplementedError, match="read-only"):
+        dafits.open(path, mode="update")
+    with path.open("rb") as handle:
+        not_a_path: Any = handle
+        with pytest.raises(TypeError, match="path or URL"):
+            dafits.open(not_a_path)
+
+
+@pytest.mark.parametrize(
+    "dtype", ["float32", "float64", "int16", "uint16", "int8", "uint32", "int64"]
+)
+def test_writeto_round_trips(dtype: str, tmp_path: Path) -> None:
+    """Dask data written by dafits read back in astropy, header and all."""
+    data = values_of(dtype, (3, 20, 17))
+    lazy = da.from_array(data, chunks=(2, 7, 5))
+    header = wcs_header(3)
+    path = tmp_path / "out.fits"
+    dafits.writeto(path, lazy, header)
+    with fits.open(path) as hdul:
+        hdul.verify("exception")
+        np.testing.assert_array_equal(hdul[0].data, data)
+        assert hdul[0].header["CTYPE3"] == "FREQ"
+        assert list(hdul[0].header["HISTORY"]) == list(header["HISTORY"])
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out.fits"]
+
+
+def test_writeto_refuses_to_overwrite(tmp_path: Path) -> None:
+    path = tmp_path / "out.fits"
+    dafits.writeto(path, da.zeros((2, 2)))
+    with pytest.raises(OSError, match="already exists"):
+        dafits.writeto(path, da.ones((2, 2)))
+    dafits.writeto(path, da.ones((2, 2)), overwrite=True)
+    np.testing.assert_array_equal(fits.getdata(path), 1)
+
+
+def test_failed_write_leaves_nothing(tmp_path: Path) -> None:
+    """A block that fails to compute leaves neither the file nor a partial one."""
+
+    def explode(_block: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    bad = da.zeros((4, 4), chunks=2).map_blocks(explode, dtype=float)
+    with pytest.raises(RuntimeError, match="boom"):
+        dafits.writeto(tmp_path / "out.fits", bad)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_delayed_write(tmp_path: Path) -> None:
+    """compute=False defers the data, and the file appears when it is computed."""
+    path = tmp_path / "later.fits"
+    pending = dafits.writeto(path, da.arange(12.0).reshape(3, 4), compute=False)
+    assert pending is not None
+    assert not path.exists()
+    pending.compute()
+    np.testing.assert_array_equal(fits.getdata(path), np.arange(12.0).reshape(3, 4))
+
+
+def test_hdulist_with_tables_and_images(tmp_path: Path) -> None:
+    """Images (dask and numpy) and tables in one file, in order."""
+    lazy = da.from_array(values_of("float32", (5, 6)), chunks=2)
+    eager = values_of("int16", (3, 3))
+    table = fits.BinTableHDU.from_columns(
+        [
+            fits.Column(name="A", format="J", array=np.arange(5)),
+            fits.Column(name="B", format="10A", array=["x"] * 5),
+        ],
+        name="CAT",
+    )
+    hdul = dafits.HDUList(
+        [fits.PrimaryHDU(eager), table, fits.ImageHDU(lazy, name="LAZY")]
+    )
+    path = tmp_path / "multi.fits"
+    hdul.writeto(path)
+    with fits.open(path) as back:
+        back.verify("exception")
+        np.testing.assert_array_equal(back[0].data, eager)
+        np.testing.assert_array_equal(back["CAT"].data["A"], np.arange(5))
+        np.testing.assert_array_equal(back["LAZY"].data, lazy.compute())
+
+
+def test_append_extends_in_place(tmp_path: Path) -> None:
+    """append adds extensions after what is there, or starts the file."""
+    path = tmp_path / "grow.fits"
+    first = da.from_array(values_of("float32", (4, 4)), chunks=2)
+    second = da.from_array(values_of("int32", (2, 3, 4)), chunks=1)
+    dafits.append(path, first)
+    dafits.append(path, second, fits.Header({"EXTNAME": "TWO"}))
+    with fits.open(path) as hdul:
+        assert len(hdul) == 2
+        np.testing.assert_array_equal(hdul[0].data, first.compute())
+        np.testing.assert_array_equal(hdul["TWO"].data, second.compute())
+
+
+def test_failed_append_restores_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "keep.fits"
+    dafits.writeto(path, da.ones((2, 2)))
+    before = path.read_bytes()
+
+    def explode(_block: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        dafits.append(path, da.zeros((4, 4), chunks=2).map_blocks(explode, dtype=float))
+    assert path.read_bytes() == before
+
+
+def test_writes_under_distributed(
+    tmp_path: Path, write_fits: Callable[..., Path]
+) -> None:
+    """Under distributed, dafits writes the data. astropy writes zeros in this case."""
+    distributed = pytest.importorskip("distributed")
+    source = write_fits(values_of("float32", (6, 64, 64)), header=wcs_header(3))
+    with (
+        distributed.LocalCluster(
+            n_workers=2, threads_per_worker=1, processes=True, dashboard_address=None
+        ) as cluster,
+        distributed.Client(cluster),
+    ):
+        lazy, header = dafits.getdata(source, header=True, chunks=(2, 32, 64))
+        dafits.writeto(tmp_path / "out.fits", lazy * 3, header)
+        with dafits.open(tmp_path / "out.fits") as back:
+            np.testing.assert_array_equal(
+                back[0].data.compute(), fits.getdata(source) * 3
+            )

@@ -192,6 +192,93 @@ def inspect_hdu(
     return HDUFacts(index, shape, values, values, -1)
 
 
+def build_open_kwargs(
+    path: str,
+    *,
+    do_not_scale_image_data: bool,
+    uint: bool,
+    storage_options: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Build the `astropy.io.fits.open` arguments that read a file as `locate` does."""
+    open_kwargs: dict[str, Any] = {
+        "do_not_scale_image_data": do_not_scale_image_data,
+        "uint": uint,
+    }
+    if is_remote(path):
+        open_kwargs["use_fsspec"] = True
+        open_kwargs["fsspec_kwargs"] = dict(storage_options or {})
+    return open_kwargs
+
+
+def locate_in_hdulist(
+    hdul: fits.HDUList,
+    path: str | Path,
+    ext: int | str | tuple[str, int],
+    *,
+    do_not_scale_image_data: bool = False,
+    uint: bool = True,
+    storage_options: Mapping[str, Any] | None = None,
+    file_bytes: int | None = None,
+) -> DataLocation:
+    """Find where an image HDU's data lie, in a file already open in astropy.
+
+    Use it to locate several HDUs of one file with one open. `hdul` must have
+    been opened with the same `do_not_scale_image_data` and `uint`.
+
+    Args:
+        hdul (fits.HDUList): The open file.
+        path (str | Path): Its local path or URL, for the tasks that will read it.
+        ext (int | str | tuple[str, int]): HDU index, EXTNAME or (EXTNAME, EXTVER).
+        do_not_scale_image_data (bool, optional): See `locate`. Defaults to False.
+        uint (bool, optional): See `locate`. Defaults to True.
+        storage_options (Mapping[str, Any] | None, optional): See `locate`.
+            Defaults to None.
+        file_bytes (int | None, optional): Size of the file, if already known.
+            Defaults to None, measuring it.
+
+    Returns:
+        DataLocation: Where the data lie and how to decode them.
+
+    Raises:
+        TypeError: Raised if the HDU is not an image.
+        ValueError: Raised if it holds no data, or the file ends before its
+            data do.
+    """
+    path = str(path)
+    facts = inspect_hdu(hdul, ext, do_not_scale=do_not_scale_image_data, uint=uint)
+    location = DataLocation(
+        path=path,
+        ext=facts.ext,
+        offset=facts.offset,
+        shape=facts.shape,
+        dtype=facts.dtype,
+        stored=facts.stored,
+        direct=facts.offset >= 0,
+        open_kwargs=freeze_mapping(
+            build_open_kwargs(
+                path,
+                do_not_scale_image_data=do_not_scale_image_data,
+                uint=uint,
+                storage_options=storage_options,
+            )
+        ),
+        storage_options=freeze_mapping(storage_options),
+    )
+    if location.direct:
+        available = (
+            measure_file_size(path, storage_options)
+            if file_bytes is None
+            else file_bytes
+        )
+        if available < location.offset + location.nbytes:
+            msg = (
+                f"{path} ends at byte {available}, before the data of HDU {facts.ext} "
+                f"end at byte {location.offset + location.nbytes}"
+            )
+            raise ValueError(msg)
+    return location
+
+
 def locate(
     path: str | Path,
     ext: int | str | tuple[str, int] = 0,
@@ -200,7 +287,7 @@ def locate(
     uint: bool = True,
     storage_options: Mapping[str, Any] | None = None,
 ) -> DataLocation:
-    """Find where an image HDU's data lies, reading headers only.
+    """Find where an image HDU's data lie, reading headers only.
 
     Args:
         path (str | Path): Local path or URL. URLs are read through fsspec.
@@ -217,45 +304,28 @@ def locate(
         DataLocation: Where the data lie and how to decode them.
 
     Raises:
-        ValueError: Raised if the HDU holds no image data, or the file ends
-            before its data do.
+        TypeError: Raised if the HDU is not an image.
+        ValueError: Raised if it holds no data, or the file ends before its
+            data do.
     """
     path = str(path)
-    remote = is_remote(path)
-    open_kwargs: dict[str, Any] = {
-        "do_not_scale_image_data": do_not_scale_image_data,
-        "uint": uint,
-    }
-    if remote:
-        open_kwargs["use_fsspec"] = True
-        open_kwargs["fsspec_kwargs"] = dict(storage_options or {})
+    open_kwargs = build_open_kwargs(
+        path,
+        do_not_scale_image_data=do_not_scale_image_data,
+        uint=uint,
+        storage_options=storage_options,
+    )
     with warnings.catch_warnings():
-        # A truncated file is refused below with the bytes it lacks, which
-        # says more than astropy's warning. astropy warns on open and again
-        # as it reads later headers, so the filter covers both.
+        # A truncated file is refused with the bytes it lacks, which says more
+        # than astropy's warning. astropy warns on open and again as it reads
+        # later headers, so the filter covers both.
         warnings.filterwarnings("ignore", "File may have been truncated")
         with fits.open(path, memmap=False, lazy_load_hdus=True, **open_kwargs) as hdul:
-            facts = inspect_hdu(
-                hdul, ext, do_not_scale=do_not_scale_image_data, uint=uint
+            return locate_in_hdulist(
+                hdul,
+                path,
+                ext,
+                do_not_scale_image_data=do_not_scale_image_data,
+                uint=uint,
+                storage_options=storage_options,
             )
-
-    location = DataLocation(
-        path=path,
-        ext=facts.ext,
-        offset=facts.offset,
-        shape=facts.shape,
-        dtype=facts.dtype,
-        stored=facts.stored,
-        direct=facts.offset >= 0,
-        open_kwargs=freeze_mapping(open_kwargs),
-        storage_options=freeze_mapping(storage_options),
-    )
-    if location.direct:
-        available = measure_file_size(path, storage_options)
-        if available < location.offset + location.nbytes:
-            msg = (
-                f"{path} ends at byte {available}, before the data of HDU {facts.ext} "
-                f"end at byte {location.offset + location.nbytes}"
-            )
-            raise ValueError(msg)
-    return location
