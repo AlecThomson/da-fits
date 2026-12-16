@@ -31,7 +31,7 @@ dynamic = ["version"]
 dependencies = [
   "numpy>=1.24",
   "astropy>=7.0",
-  "dask[array]>=2025.1",
+  "dask[array]>=2025.5",
 ]
 
 [project.optional-dependencies]
@@ -42,7 +42,7 @@ remote = [
   "fsspec>=2024.2",
 ]
 tables = [
-  "dask[dataframe]>=2025.1",
+  "dask[dataframe]>=2025.5",
   "pandas>=2.1",
   "pyarrow>=14",
 ]

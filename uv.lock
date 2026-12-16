@@ -321,9 +321,9 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "astropy", specifier = ">=7.0" },
-    { name = "dask", extras = ["array"], specifier = ">=2025.1" },
-    { name = "dask", extras = ["dataframe"], marker = "extra == 'all'", specifier = ">=2025.1" },
-    { name = "dask", extras = ["dataframe"], marker = "extra == 'tables'", specifier = ">=2025.1" },
+    { name = "dask", extras = ["array"], specifier = ">=2025.5" },
+    { name = "dask", extras = ["dataframe"], marker = "extra == 'all'", specifier = ">=2025.5" },
+    { name = "dask", extras = ["dataframe"], marker = "extra == 'tables'", specifier = ">=2025.5" },
     { name = "fsspec", marker = "extra == 'all'", specifier = ">=2024.2" },
     { name = "fsspec", marker = "extra == 'remote'", specifier = ">=2024.2" },
     { name = "numpy", specifier = ">=1.24" },

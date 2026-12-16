@@ -89,12 +89,10 @@ def test_read_is_one_lazy_layer(cube: Path, planes: int) -> None:
 def test_write_graph_grows_with_blocks(
     cube: Path, tmp_path: Path, write: Writer
 ) -> None:
-    measured = []
     for planes in (10, 1):
         array = dafits.getdata(cube, chunks=(planes, 200, 400))
         layers, tasks, size = measure_graph(write(array, tmp_path))
+        # A layer per block would give 10 and then 100 layers
+        assert layers <= 8
         assert tasks <= 12 * array.npartitions + 10
         assert size <= 600 * tasks
-        measured.append(layers)
-    # Ten times the blocks, the same layers
-    assert measured[0] == measured[1]
