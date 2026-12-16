@@ -30,8 +30,8 @@ classifiers = [
 dynamic = ["version"]
 dependencies = [
   "numpy>=1.24",
-  "astropy>=6",
-  "dask[array]>=2024.1",
+  "astropy>=7.0",
+  "dask[array]>=2025.1",
 ]
 
 [project.optional-dependencies]
@@ -42,7 +42,9 @@ remote = [
   "fsspec>=2024.2",
 ]
 tables = [
-  "dask[dataframe]>=2024.1",
+  "dask[dataframe]>=2025.1",
+  "pandas>=2.1",
+  "pyarrow>=14",
 ]
 xarray = [
   "xarray>=2024.1",

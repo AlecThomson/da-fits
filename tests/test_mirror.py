@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 from dafits.chunks import choose_chunks, resolve_axes
-from dafits.core.regions import find_box, plan_runs
+from dafits.core.regions import find_box, plan_runs, read_region
 from dask.callbacks import Callback
 
 from .conftest import values_of, wcs_header
@@ -291,3 +291,48 @@ def test_writes_under_distributed(
             np.testing.assert_array_equal(
                 back[0].data.compute(), fits.getdata(source) * 3
             )
+
+
+def test_slices_read_only_their_region(
+    write_fits: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice of a block is fused into its read, so only the slice is read."""
+    values = values_of("float32", (8, 16, 20))
+    path = write_fits(values)
+    reads: list[Any] = []
+
+    def counted(location: Any, index: Any = ...) -> Any:
+        reads.append(index)
+        return read_region(location, index)
+
+    monkeypatch.setattr("dafits.graph.read_region", counted)
+    data = dafits.getdata(path, chunks=(4, 16, 20))
+    np.testing.assert_array_equal(data[5].compute(), values[5])
+    assert reads == [(5, slice(0, 16, None), slice(0, 20, None))]
+    reads.clear()
+    np.testing.assert_array_equal(data[:, 2:4, 7].compute(), values[:, 2:4, 7])
+    assert [index[1:] for index in reads] == [(slice(2, 4, None), 7)] * 2
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        (np.array([3, 1, 1]),),
+        (slice(None), [0, 15, -1]),
+        (2, slice(1, 5), np.array([19, 0])),
+        (np.arange(8) % 2 == 0, 4),
+        (Ellipsis, [2, 3]),
+    ],
+)
+def test_fancy_indexing_matches_dask(
+    write_fits: Callable[..., Path], index: tuple[Any, ...]
+) -> None:
+    """Fancy indexing gives what dask gives for the same values in memory.
+
+    That is numpy's answer, except where dask's own differs, as when an int
+    and an array are split by a slice.
+    """
+    values = values_of("int32", (8, 16, 20))
+    data = dafits.getdata(write_fits(values), chunks=(3, 16, 20))
+    expected = da.from_array(values, chunks=(3, 16, 20))[index].compute()
+    np.testing.assert_array_equal(data[index].compute(), expected)

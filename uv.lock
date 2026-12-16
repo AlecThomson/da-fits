@@ -280,6 +280,8 @@ dependencies = [
 all = [
     { name = "dask", extra = ["dataframe"] },
     { name = "fsspec" },
+    { name = "pandas" },
+    { name = "pyarrow" },
     { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "xarray", version = "2026.12.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -290,6 +292,8 @@ remote = [
 ]
 tables = [
     { name = "dask", extra = ["dataframe"] },
+    { name = "pandas" },
+    { name = "pyarrow" },
 ]
 xarray = [
     { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -316,13 +320,17 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "astropy", specifier = ">=6" },
-    { name = "dask", extras = ["array"], specifier = ">=2024.1" },
-    { name = "dask", extras = ["dataframe"], marker = "extra == 'all'", specifier = ">=2024.1" },
-    { name = "dask", extras = ["dataframe"], marker = "extra == 'tables'", specifier = ">=2024.1" },
+    { name = "astropy", specifier = ">=7.0" },
+    { name = "dask", extras = ["array"], specifier = ">=2025.1" },
+    { name = "dask", extras = ["dataframe"], marker = "extra == 'all'", specifier = ">=2025.1" },
+    { name = "dask", extras = ["dataframe"], marker = "extra == 'tables'", specifier = ">=2025.1" },
     { name = "fsspec", marker = "extra == 'all'", specifier = ">=2024.2" },
     { name = "fsspec", marker = "extra == 'remote'", specifier = ">=2024.2" },
     { name = "numpy", specifier = ">=1.24" },
+    { name = "pandas", marker = "extra == 'all'", specifier = ">=2.1" },
+    { name = "pandas", marker = "extra == 'tables'", specifier = ">=2.1" },
+    { name = "pyarrow", marker = "extra == 'all'", specifier = ">=14" },
+    { name = "pyarrow", marker = "extra == 'tables'", specifier = ">=14" },
     { name = "xarray", marker = "extra == 'all'", specifier = ">=2024.1" },
     { name = "xarray", marker = "extra == 'xarray'", specifier = ">=2024.1" },
     { name = "zarr", marker = "extra == 'all'", specifier = ">=3" },

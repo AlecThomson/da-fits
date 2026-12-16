@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from typing import Any
 
@@ -16,15 +17,72 @@ from dafits.core import DataLocation, read_region
 from dafits.core.files import fingerprint_file
 
 
-def read_block(
-    location: DataLocation, block_info: dict[Any, Any] | None = None
-) -> NDArray[Any]:
-    """Read the block of an image that dask's `block_info` places."""
-    if block_info is None:
-        msg = "read_block is called by dask.array.map_blocks, which passes block_info"
-        raise ValueError(msg)
-    bounds = block_info[None]["array-location"]
-    return read_region(location, tuple(slice(start, stop) for start, stop in bounds))
+def read_fancy_region(location: DataLocation, index: Any) -> NDArray[Any]:
+    """Read a region whose index holds integer or boolean arrays.
+
+    The bounding box of each array is read, then indexed in memory, which
+    gives what numpy would.
+    """
+    key = index if isinstance(index, tuple) else (index,)
+    if Ellipsis in key:
+        at = key.index(Ellipsis)
+        fill = (slice(None),) * (location.ndim - len(key) + 1)
+        key = key[:at] + fill + key[at + 1 :]
+    key = key + (slice(None),) * (location.ndim - len(key))
+    box: list[Any] = []
+    within: list[Any] = []
+    for item, size in zip(key, location.shape, strict=True):
+        if isinstance(item, slice):
+            box.append(item)
+            within.append(slice(None))
+        elif isinstance(item, (list, np.ndarray)):
+            values = np.asarray(item)
+            if values.dtype == np.bool_:
+                values = np.flatnonzero(values)
+            values = values % size if size else values
+            low = int(np.min(values)) if values.size else 0
+            high = int(np.max(values)) + 1 if values.size else 0
+            box.append(slice(low, high))
+            within.append(values - low)
+        else:
+            position = int(item) % size
+            box.append(slice(position, position + 1))
+            within.append(0)
+    return read_region(location, tuple(box))[tuple(within)]
+
+
+@dataclasses.dataclass(frozen=True)
+class RegionReader:
+    """An image on disk that dask slices like an array, reading only what is asked.
+
+    Dask fuses slices taken from a block into the read of that block, so
+    `data[k].compute()` reads plane k and not the block around it.
+    """
+
+    location: DataLocation
+    """Where the image lies"""
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """Shape of the image"""
+        return self.location.shape
+
+    @property
+    def dtype(self) -> np.dtype[Any]:
+        """Dtype of its values"""
+        return np.dtype(self.location.dtype)
+
+    @property
+    def ndim(self) -> int:
+        """Number of axes"""
+        return self.location.ndim
+
+    def __getitem__(self, index: Any) -> NDArray[Any]:
+        """Read a region."""
+        key = index if isinstance(index, tuple) else (index,)
+        if any(isinstance(item, (list, np.ndarray)) for item in key):
+            return read_fancy_region(self.location, index)
+        return read_region(self.location, index)
 
 
 def build_dask_array(
@@ -32,9 +90,9 @@ def build_dask_array(
 ) -> da.Array:
     """Build a dask array whose tasks each read one block of an image.
 
-    One graph layer however many blocks, and each task carries only the
-    location and its bounds, never data, so the graph is small to build,
-    pickle and send to a cluster. Task names come from the file's identity
+    Each task carries only the location and its bounds, never data, so the
+    graph is small to build, pickle and send to a cluster. Slices of a block
+    are fused into its read. Task names come from the file's identity
     (inode, size and modification time, or the remote equivalents), so two
     reads of an unchanged file share their tasks, and a rewritten file gets
     new ones.
@@ -49,13 +107,15 @@ def build_dask_array(
     """
     identity = fingerprint_file(location.path, dict(location.storage_options))
     name = f"read-fits-{tokenize(location, identity, chunks)}"
-    return da.map_blocks(
-        read_block,
-        location=location,
+    # fancy=False would stop dask fusing slices into the read: its slice
+    # fusion skips getter_nofancy tasks unless the index is fancy
+    return da.from_array(
+        RegionReader(location),
         chunks=chunks,
-        dtype=np.dtype(location.dtype),
-        meta=np.empty((0,) * location.ndim, dtype=location.dtype),
         name=name,
+        asarray=False,
+        inline_array=True,
+        meta=np.empty((0,) * location.ndim, dtype=location.dtype),
     )
 
 
