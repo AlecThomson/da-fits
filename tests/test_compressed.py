@@ -13,8 +13,12 @@ import dask.array as da
 import numpy as np
 import pytest
 from astropy.io import fits
-from dafits.compressed import choose_seed_for_row, choose_tile_chunks, is_tile_ordered
-from dafits.hdulist import append_to_file
+from dafits.hdulist import (
+    _append_to_file,
+    _choose_seed_for_row,
+    _choose_tile_chunks,
+    _is_tile_ordered,
+)
 
 from .conftest import values_of, wcs_header
 
@@ -170,7 +174,7 @@ def test_compressed_append(tmp_path: Path) -> None:
     path = tmp_path / "grow.fits"
     fits.writeto(path, np.zeros((2, 2), "float32"))
     values = values_of("uint16", (10, 10))
-    append_to_file(path, [fits.CompImageHDU(da.from_array(values, chunks=(5, 10)))])
+    _append_to_file(path, [fits.CompImageHDU(da.from_array(values, chunks=(5, 10)))])
     with fits.open(path) as hdul:
         np.testing.assert_array_equal(hdul[0].data, np.zeros((2, 2)))
         np.testing.assert_array_equal(hdul[1].data, values)
@@ -193,19 +197,19 @@ def test_failed_compression_leaves_no_spill(tmp_path: Path) -> None:
 
 def test_tile_order() -> None:
     tile = (1, 8, 30)
-    assert is_tile_ordered(((1, 1, 1), (20,), (30,)), tile)
-    assert is_tile_ordered(((1, 1), (8, 8, 4), (30,)), tile)
-    assert is_tile_ordered(((2,), (20,), (30,)), tile)
-    assert not is_tile_ordered(((2,), (8, 8, 4), (30,)), tile)
-    assert not is_tile_ordered(((1, 1), (7, 7, 6), (30,)), tile)
-    assert not is_tile_ordered(((1,), (20,), (15, 15)), tile)
+    assert _is_tile_ordered(((1, 1, 1), (20,), (30,)), tile)
+    assert _is_tile_ordered(((1, 1), (8, 8, 4), (30,)), tile)
+    assert _is_tile_ordered(((2,), (20,), (30,)), tile)
+    assert not _is_tile_ordered(((2,), (8, 8, 4), (30,)), tile)
+    assert not _is_tile_ordered(((1, 1), (7, 7, 6), (30,)), tile)
+    assert not _is_tile_ordered(((1,), (20,), (15, 15)), tile)
 
 
 def test_seed_for_row_wraps() -> None:
-    assert choose_seed_for_row(1, 0) == 1
-    assert choose_seed_for_row(42, 10) == 52
-    assert choose_seed_for_row(9999, 2) == 1
-    assert choose_seed_for_row(10000, 10000) == 10000
+    assert _choose_seed_for_row(1, 0) == 1
+    assert _choose_seed_for_row(42, 10) == 52
+    assert _choose_seed_for_row(9999, 2) == 1
+    assert _choose_seed_for_row(10000, 10000) == 10000
 
 
 def test_compressed_write_under_distributed(tmp_path: Path) -> None:
@@ -267,13 +271,13 @@ def test_hcompress_on_parallel_threads(tmp_path: Path) -> None:
 def test_choose_tile_chunks_keeps_cuts_or_chooses_afresh() -> None:
     shape, dtype, tile = (1000, 4000, 4000), np.dtype("float32"), (1, 8, 30)
     ordered = da.core.normalize_chunks((1, 400, 4000), shape)
-    assert choose_tile_chunks(ordered, shape, dtype, tile) == ordered
+    assert _choose_tile_chunks(ordered, shape, dtype, tile) == ordered
     near = da.core.normalize_chunks((2, 7, 4000), shape)
-    assert choose_tile_chunks(near, shape, dtype, tile) == (1, 8, 4000)
+    assert _choose_tile_chunks(near, shape, dtype, tile) == (1, 8, 4000)
     # Whole spectra: cutting the leading axes would make 1 x 8 x 90 blocks
     spectra = da.core.normalize_chunks((1000, 100, 100), shape)
     chosen = da.core.normalize_chunks(
-        choose_tile_chunks(spectra, shape, dtype, tile), shape
+        _choose_tile_chunks(spectra, shape, dtype, tile), shape
     )
-    assert is_tile_ordered(chosen, tile)
+    assert _is_tile_ordered(chosen, tile)
     assert 2 * math.prod(max(axis) for axis in chosen) >= 1000 * 100 * 100

@@ -148,22 +148,6 @@ dafits.tables.write_table(catalogue[catalogue.flux > 1], "bright.fits")
 Columns of several values per row become Arrow fixed-size lists, and
 variable-length columns Arrow lists.
 
-## Compared with astropy
-
-`benchmarks/compare_astropy.py` times both on a cube of noise and traces
-the memory each holds. On a 512 MiB float32 cube, with 4 dask threads on a
-local disk:
-
-| case                     | astropy s | MiB | dafits s | MiB |
-| ------------------------ | --------: | --: | -------: | --: |
-| sum of the cube          |      0.55 | 512 |     0.31 | 512 |
-| one plane                |     0.005 |   4 |    0.025 |   8 |
-| spectra of a 64 x 64 box |      0.80 |   4 |    0.073 |   4 |
-| write twice the cube     |      1.03 | 512 |     0.74 | 912 |
-
-dafits holds about a block per dask thread, so its memory follows
-`array.chunk-size` and the number of threads, not the size of the file.
-
 ## Development
 
 ```bash

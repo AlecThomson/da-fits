@@ -12,11 +12,11 @@ import dask.array as da
 import numpy as np
 import pytest
 from astropy.io import fits
-from dafits.chunks import choose_chunks, resolve_axes
-from dafits.core.regions import find_box, plan_runs, read_region
+from dafits.chunks import _resolve_axes, choose_chunks
+from dafits.core import _find_box, _plan_runs, read_region
 from dask.callbacks import Callback
 
-from .conftest import values_of, wcs_header
+from .conftest import read_image, values_of, wcs_header
 
 
 def count_computes(function: Callable[[], Any]) -> int:
@@ -75,20 +75,21 @@ def test_open_reads_nothing(write_fits: Callable[..., Path]) -> None:
 
 def test_graph_is_one_small_layer(write_fits: Callable[..., Path]) -> None:
     """One layer of tasks that carry a location, not data."""
-    path = write_fits(values_of("float32", (64, 64, 64)))
-    data = dafits.getdata(path, chunks=(1, 64, 64))
+    values = values_of("float32", (64, 64, 64))
+    path = write_fits(values)
+    data = read_image(path, chunks=(1, 64, 64))
     assert data.numblocks == (64, 1, 1)
     assert len(data.dask.layers) == 1
-    assert len(pickle.dumps(dict(data.__dask_graph__()))) < data.nbytes / 20
+    assert len(pickle.dumps(dict(data.__dask_graph__()))) < values.nbytes / 20
 
 
 def test_task_names_follow_the_file(write_fits: Callable[..., Path]) -> None:
     """The same file read twice shares tasks; a rewritten one does not."""
     path = write_fits(values_of("float32", (4, 8)))
-    first, again = dafits.getdata(path), dafits.getdata(path)
+    first, again = read_image(path), read_image(path)
     assert first.name == again.name
     write_fits(values_of("float32", (4, 8), seed=5))
-    assert dafits.getdata(path).name != first.name
+    assert read_image(path).name != first.name
 
 
 def test_getdata_finds_extensions_as_astropy_does(tmp_path: Path) -> None:
@@ -124,6 +125,7 @@ def test_tables_stay_astropys(tmp_path: Path) -> None:
     path = tmp_path / "t.fits"
     fits.HDUList([fits.PrimaryHDU(), table]).writeto(path)
     data = dafits.getdata(path, 1, upper=True)
+    assert isinstance(data, fits.FITS_rec)
     np.testing.assert_array_equal(data["FLUX"], np.arange(4.0))
 
 
@@ -136,14 +138,14 @@ def test_compressed_open_aligns_chunks_to_tiles(tmp_path: Path) -> None:
     with dafits.open(path, chunks={1: 12}) as hdul:
         lazy = hdul[1].data
         np.testing.assert_array_equal(lazy.compute(), data)
-    auto = dafits.getdata(path, 1)
+    auto = read_image(path, 1)
     assert all(size % 8 == 0 for size in auto.chunks[1][:-1])
 
 
 def test_whole_axes_by_name(write_fits: Callable[..., Path]) -> None:
     """A CTYPE name keeps that axis whole, and an unknown one is refused."""
     path = write_fits(values_of("float32", (1, 12, 50, 40)), header=wcs_header(4))
-    data = dafits.getdata(path, whole_axes=["FREQ"], chunks="auto")
+    data = read_image(path, whole_axes=("FREQ",))
     assert data.chunks[1] == (12,)
     with pytest.raises(ValueError, match="matches 0"):
         dafits.getdata(path, whole_axes=["VELO"])
@@ -154,13 +156,13 @@ def test_auto_chunks_are_contiguous() -> None:
     shape = (100, 200, 300)
     chunks = choose_chunks(shape, "float32", target_bytes=4 * 300 * 200 * 7)
     assert chunks == (7, 200, 300)
-    box = find_box(tuple(slice(0, c) for c in chunks), shape)
-    assert len(plan_runs(shape, box, 4, 0).offsets) == 1
+    box = _find_box(tuple(slice(0, c) for c in chunks), shape)
+    assert len(_plan_runs(shape, box, 4, 0).offsets) == 1
     banded = choose_chunks(
         shape, "float32", target_bytes=4 * 100 * 300 * 3, whole_axes=[0]
     )
     assert banded == (100, 3, 300)
-    assert resolve_axes([-1, 0], 3) == (2, 0)
+    assert _resolve_axes([-1, 0], 3) == (2, 0)
 
 
 def test_unsupported_modes_and_objects(write_fits: Callable[..., Path]) -> None:
@@ -286,6 +288,7 @@ def test_writes_under_distributed(
         distributed.Client(cluster),
     ):
         lazy, header = dafits.getdata(source, header=True, chunks=(2, 32, 64))
+        assert isinstance(lazy, da.Array)
         dafits.writeto(tmp_path / "out.fits", lazy * 3, header)
         with dafits.open(tmp_path / "out.fits") as back:
             np.testing.assert_array_equal(
@@ -305,8 +308,8 @@ def test_slices_read_only_their_region(
         reads.append(index)
         return read_region(location, index)
 
-    monkeypatch.setattr("dafits.graph.read_region", counted)
-    data = dafits.getdata(path, chunks=(4, 16, 20))
+    monkeypatch.setattr("dafits.mirror.read_region", counted)
+    data = read_image(path, chunks=(4, 16, 20))
     np.testing.assert_array_equal(data[5].compute(), values[5])
     assert reads == [(5, slice(0, 16, None), slice(0, 20, None))]
     reads.clear()
@@ -333,6 +336,6 @@ def test_fancy_indexing_matches_dask(
     and an array are split by a slice.
     """
     values = values_of("int32", (8, 16, 20))
-    data = dafits.getdata(write_fits(values), chunks=(3, 16, 20))
+    data = read_image(write_fits(values), chunks=(3, 16, 20))
     expected = da.from_array(values, chunks=(3, 16, 20))[index].compute()
     np.testing.assert_array_equal(data[index].compute(), expected)

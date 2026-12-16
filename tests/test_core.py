@@ -12,13 +12,15 @@ import pytest
 from astropy.io import fits
 from dafits.core import (
     FitsTarget,
+    _find_box,
+    _merge_runs,
+    _plan_runs,
     append_image,
     create,
     locate,
     read_region,
     write_region,
 )
-from dafits.core.regions import find_box, merge_runs, plan_runs
 
 from .conftest import values_of, wcs_header
 
@@ -101,12 +103,12 @@ def test_merging_does_not_change_values(
 def test_runs_join_whole_trailing_axes() -> None:
     """Whole rows are one run per plane, whole planes one run."""
     shape = (4, 10, 8)
-    rows = plan_runs(shape, find_box((slice(1, 3), slice(2, 5)), shape), 4, 100)
+    rows = _plan_runs(shape, _find_box((slice(1, 3), slice(2, 5)), shape), 4, 100)
     assert rows.nbytes == 3 * 8 * 4
     np.testing.assert_array_equal(
         rows.offsets, 100 + 4 * np.array([1 * 80 + 16, 2 * 80 + 16])
     )
-    planes = plan_runs(shape, find_box(slice(1, 3), shape), 4, 0)
+    planes = _plan_runs(shape, _find_box(slice(1, 3), shape), 4, 0)
     assert len(planes.offsets) == 1
     assert planes.nbytes == 2 * 80 * 4
 
@@ -114,11 +116,11 @@ def test_runs_join_whole_trailing_axes() -> None:
 def test_spans_bounded() -> None:
     """A span stops growing near max_span, and splits at wide gaps."""
     shape = (1, 100, 100)
-    runs = plan_runs(shape, find_box((0, slice(None), slice(0, 10)), shape), 4, 0)
-    spans = merge_runs(runs, max_gap=10**6, max_span=4000)
+    runs = _plan_runs(shape, _find_box((0, slice(None), slice(0, 10)), shape), 4, 0)
+    spans = _merge_runs(runs, max_gap=10**6, max_span=4000)
     assert spans[0] == (0, 10)
     assert sum(stop - first for first, stop in spans) == 100
-    assert len(merge_runs(runs, max_gap=0, max_span=10**9)) == 100
+    assert len(_merge_runs(runs, max_gap=0, max_span=10**9)) == 100
 
 
 def test_extension_by_name(write_fits: Callable[..., Path]) -> None:

@@ -1,10 +1,11 @@
-"""Choosing dask chunks that suit how FITS lays data out on disk."""
+"""Choosing dask chunks that suit how FITS lays data out on disk, and naming axes."""
 
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TypeAlias
 
 import dask
 import dask.array as da
@@ -13,56 +14,71 @@ from astropy.io import fits
 from dask.utils import parse_bytes
 from numpy.typing import DTypeLike
 
-AxisName = int | str
+AxisName: TypeAlias = int | str
 """An axis by numpy index, or by the start of its CTYPE, such as "FREQ" or "RA\""""
 
-ChunkSpec = Any
-"""Anything dask.array accepts as chunks, "auto", or a dict keyed by AxisName"""
+AxisChunks: TypeAlias = int | str | tuple[int, ...] | None
+"""Chunks along one axis: a size, -1 or None for the whole axis, "auto", or explicit sizes"""
+
+ChunkSpec: TypeAlias = AxisChunks | Sequence[AxisChunks] | Mapping[AxisName, AxisChunks]
+"""Chunks as dask takes them, "auto" for `choose_chunks`, or a dict keyed by AxisName"""
 
 
-def read_chunk_target() -> int:
-    """Read the bytes a chunk should hold from dask's `array.chunk-size` setting."""
+def _read_chunk_target() -> int:
+    """The bytes a chunk should hold, from dask's `array.chunk-size` setting."""
     return int(parse_bytes(dask.config.get("array.chunk-size")))
 
 
-def resolve_axes(
-    axes: Sequence[AxisName], ndim: int, header: fits.Header | None = None
-) -> tuple[int, ...]:
-    """Turn axes given by index or CTYPE into numpy axis indices.
+def _resolve_axis(axis: AxisName, ndim: int, header: fits.Header | None) -> int:
+    """The numpy index of an axis given by index or by the start of its CTYPE.
 
-    A name matches an axis whose CTYPE starts with it, case aside, so "FREQ"
-    matches "FREQ" and "RA" matches "RA---SIN". NumPy axis `a` is FITS axis
-    `ndim - a`.
-
-    Raises:
-        ValueError: Raised for a name no axis matches, or an index out of range.
+    A name matches an axis whose CTYPE starts with it, case aside, so "RA"
+    matches "RA---SIN". NumPy axis `a` is FITS axis `ndim - a`.
     """
-    resolved = []
-    for axis in axes:
-        if isinstance(axis, str):
-            ctypes = {
-                index: str((header or {}).get(f"CTYPE{ndim - index}", "")).upper()
-                for index in range(ndim)
-            }
-            matches = [
-                i for i, ctype in ctypes.items() if ctype.startswith(axis.upper())
-            ]
-            if len(matches) != 1:
-                msg = f"Axis {axis!r} matches {len(matches)} of the CTYPEs {list(ctypes.values())}"
-                raise ValueError(msg)
-            resolved.append(matches[0])
-            continue
+    if isinstance(axis, int):
         if not -ndim <= axis < ndim:
             msg = f"Axis {axis} is out of range for {ndim} axes"
             raise ValueError(msg)
-        resolved.append(axis % ndim)
-    return tuple(resolved)
+        return axis % ndim
+    ctypes = [
+        str((header or {}).get(f"CTYPE{ndim - a}", "")).upper() for a in range(ndim)
+    ]
+    matches = [a for a, ctype in enumerate(ctypes) if ctype.startswith(axis.upper())]
+    if len(matches) != 1:
+        msg = f"Axis {axis!r} matches {len(matches)} of the CTYPEs {ctypes}"
+        raise ValueError(msg)
+    return matches[0]
+
+
+def _resolve_axes(
+    axes: Sequence[AxisName], ndim: int, header: fits.Header | None = None
+) -> tuple[int, ...]:
+    """The numpy indices of axes given by index or CTYPE."""
+    return tuple(_resolve_axis(axis, ndim, header) for axis in axes)
+
+
+def _ctype_name(header: fits.Header | None, fits_axis: int) -> str:
+    """An axis's CTYPE without its projection, lowercased: "RA---SIN" gives "ra"."""
+    ctype = str((header or {}).get(f"CTYPE{fits_axis}", "")).strip()
+    return re.split(r"-{1,4}", ctype, maxsplit=1)[0].lower()
+
+
+def _name_axes(header: fits.Header | None, ndim: int) -> tuple[str, ...]:
+    """Name each numpy axis from its CTYPE, as dimension names.
+
+    Axes without a CTYPE, or sharing a name, are named "axisN" after their
+    FITS axis number.
+    """
+    found = [_ctype_name(header, ndim - axis) for axis in range(ndim)]
+    return tuple(
+        name if name and found.count(name) == 1 else f"axis{ndim - axis}"
+        for axis, name in enumerate(found)
+    )
 
 
 def choose_chunks(
     shape: tuple[int, ...],
     dtype: DTypeLike,
-    *,
     target_bytes: int | None = None,
     whole_axes: Sequence[int] = (),
     tile_shape: tuple[int, ...] | None = None,
@@ -89,11 +105,10 @@ def choose_chunks(
     Returns:
         tuple[int, ...]: Size of a chunk along each axis.
     """
-    target = read_chunk_target() if target_bytes is None else target_bytes
+    target = _read_chunk_target() if target_bytes is None else target_bytes
     whole = set(whole_axes)
-    budget = max(
-        1, target // (np.dtype(dtype).itemsize * math.prod(shape[a] for a in whole))
-    )
+    whole_values = math.prod(shape[a] for a in whole)
+    budget = max(1, target // (np.dtype(dtype).itemsize * whole_values))
     chunks = list(shape)
     for axis in reversed(range(len(shape))):
         if axis in whole:
@@ -103,36 +118,42 @@ def choose_chunks(
             continue
         chunks[axis] = max(1, budget)
         budget = 1
-    if tile_shape is not None:
-        for axis, (chunk, tile) in enumerate(zip(chunks, tile_shape, strict=True)):
-            if chunk < shape[axis]:
-                chunks[axis] = max(tile, chunk - chunk % tile)
-    return tuple(chunks)
+    if tile_shape is None:
+        return tuple(chunks)
+    return tuple(
+        size if size == full else max(tile, size - size % tile)
+        for size, full, tile in zip(chunks, shape, tile_shape, strict=True)
+    )
 
 
-def normalize_chunk_spec(
+def _normalize_with_dask(
+    spec: ChunkSpec, shape: tuple[int, ...], dtype: DTypeLike
+) -> tuple[tuple[int, ...], ...]:
+    """Explicit chunks from dask's `normalize_chunks`, with dafits' chunk target."""
+    return da.core.normalize_chunks(
+        spec, shape, dtype=np.dtype(dtype), limit=_read_chunk_target()
+    )
+
+
+def _normalize_chunk_spec(
     spec: ChunkSpec,
     shape: tuple[int, ...],
     dtype: DTypeLike,
-    *,
     header: fits.Header | None = None,
     whole_axes: Sequence[AxisName] = (),
     tile_shape: tuple[int, ...] | None = None,
 ) -> tuple[tuple[int, ...], ...]:
-    """Turn a chunk spec into the explicit chunks dask wants.
+    """The explicit chunks dask wants, from a chunk spec.
 
-    "auto" uses `choose_chunks`. Anything else is passed to dask's own
+    "auto" uses `choose_chunks`. Anything else goes to dask's own
     `normalize_chunks`, after any axis names in a dict are resolved.
     """
-    axes = resolve_axes(whole_axes, len(shape), header)
-    if isinstance(spec, str) and spec == "auto":
+    axes = _resolve_axes(whole_axes, len(shape), header)
+    if spec == "auto":
         spec = choose_chunks(shape, dtype, whole_axes=axes, tile_shape=tile_shape)
-    elif isinstance(spec, Mapping):
-        spec = {
-            resolve_axes([axis], len(shape), header)[0]: value
-            for axis, value in spec.items()
-        }
-        spec = {**dict.fromkeys(axes, -1), **spec}
-    return da.core.normalize_chunks(
-        spec, shape, dtype=np.dtype(dtype), limit=read_chunk_target()
-    )
+    if isinstance(spec, Mapping):
+        resolved: dict[AxisName, AxisChunks] = dict.fromkeys(axes, -1)
+        for axis, size in spec.items():
+            resolved[_resolve_axis(axis, len(shape), header)] = size
+        return _normalize_with_dask(resolved, shape, dtype)
+    return _normalize_with_dask(spec, shape, dtype)

@@ -6,6 +6,7 @@ here is computed.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,8 @@ import dask.array as da
 import pytest
 from astropy.io import fits
 from dafits.core import create
+
+from .conftest import read_image
 
 Writer = Callable[[da.Array, Path], Any]
 
@@ -67,11 +70,11 @@ def cube(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.mark.parametrize("planes", [10, 1])
 def test_read_is_one_lazy_layer(cube: Path, planes: int) -> None:
-    array = dafits.getdata(cube, chunks=(planes, 200, 400))
-    graph = array.__dask_graph__()
+    array = read_image(cube, chunks=(planes, 200, 400))
+    graph = array.dask
     assert len(graph.layers) == 1
     assert not any(layer.is_materialized() for layer in graph.layers.values())
-    assert len(dict(graph)) == array.npartitions
+    assert len(dict(graph)) == math.prod(array.numblocks)
 
 
 @pytest.mark.filterwarnings("ignore:Rechunking")
@@ -90,9 +93,9 @@ def test_write_graph_grows_with_blocks(
     cube: Path, tmp_path: Path, write: Writer
 ) -> None:
     for planes in (10, 1):
-        array = dafits.getdata(cube, chunks=(planes, 200, 400))
+        array = read_image(cube, chunks=(planes, 200, 400))
         layers, tasks, size = measure_graph(write(array, tmp_path))
         # A layer per block would give 10 and then 100 layers
         assert layers <= 8
-        assert tasks <= 12 * array.npartitions + 10
+        assert tasks <= 12 * math.prod(array.numblocks) + 10
         assert size <= 600 * tasks

@@ -11,7 +11,7 @@ import dask.array as da
 import numpy as np
 import pytest
 from astropy.io import fits
-from dafits.axes import name_axes
+from dafits.chunks import _name_axes
 
 from .conftest import values_of, wcs_header
 
@@ -143,10 +143,10 @@ def test_existing_store_needs_overwrite(tmp_path: Path) -> None:
 
 
 def test_name_axes() -> None:
-    assert name_axes(wcs_header(4), 4) == ("stokes", "freq", "dec", "ra")
-    assert name_axes(None, 2) == ("axis2", "axis1")
+    assert _name_axes(wcs_header(4), 4) == ("stokes", "freq", "dec", "ra")
+    assert _name_axes(None, 2) == ("axis2", "axis1")
     header = fits.Header({"CTYPE1": "FREQ", "CTYPE2": "FREQ"})
-    assert name_axes(header, 3) == ("axis3", "axis2", "axis1")
+    assert _name_axes(header, 3) == ("axis3", "axis2", "axis1")
 
 
 def test_dafits_open_matches_after_round_trip(

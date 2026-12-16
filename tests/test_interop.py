@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from .conftest import values_of
+from .conftest import read_image, values_of
 
 
 def radio_header() -> fits.Header:
@@ -102,7 +102,7 @@ def test_zarr_from_fsspec(
 def test_file_urls_read_locally(write_fits: Callable[..., Path]) -> None:
     values = values_of("float64", (6, 5))
     path = write_fits(values)
-    np.testing.assert_array_equal(dafits.getdata(f"file://{path}").compute(), values)
+    np.testing.assert_array_equal(read_image(f"file://{path}").compute(), values)
 
 
 def measure_peak(function: Callable[[], Any]) -> int:
@@ -130,7 +130,7 @@ def test_reading_holds_a_few_blocks(big_cube: tuple[Path, int]) -> None:
     with dask.config.set(
         {"array.chunk-size": "4MiB"}, scheduler="threads", num_workers=2
     ):
-        data = dafits.getdata(path)
+        data = read_image(path)
         peak = measure_peak(lambda: float(data.sum().compute()))
     assert peak < nbytes / 4, f"peak {peak / 2**20:.1f} MiB"
     astropy_peak = measure_peak(lambda: float(fits.getdata(path, memmap=False).sum()))

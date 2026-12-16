@@ -6,9 +6,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import dafits
+import dask.array as da
 import numpy as np
 import pytest
 from astropy.io import fits
+from dafits.chunks import AxisName, ChunkSpec
 
 
 def values_of(
@@ -21,6 +24,18 @@ def values_of(
         return rng.normal(0, 1e3, shape).astype(dtype)
     info = np.iinfo(kind)
     return rng.integers(info.min, info.max, shape, dtype=dtype, endpoint=True)
+
+
+def read_image(
+    path: str | Path,
+    *args: int | str,
+    chunks: ChunkSpec = "auto",
+    whole_axes: tuple[AxisName, ...] = (),
+) -> da.Array:
+    """`dafits.getdata` for an image HDU, typed as the dask array it returns."""
+    data = dafits.getdata(path, *args, chunks=chunks, whole_axes=whole_axes)
+    assert isinstance(data, da.Array)
+    return data
 
 
 def wcs_header(naxis: int) -> fits.Header:

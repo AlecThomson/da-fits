@@ -25,8 +25,8 @@ from astropy.io.fits import (
 )
 
 from dafits._version import version as __version__
-from dafits.convenience import append, fitsopen, getdata, open, writeto
 from dafits.hdulist import HDUList
+from dafits.mirror import append, fitsopen, getdata, open, writeto
 
 __all__ = [
     "BinTableHDU",
