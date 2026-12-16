@@ -7,6 +7,7 @@ import math
 import os
 import shutil
 import uuid
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -151,12 +152,20 @@ def plan_compressed_hdu(
     shape, dtype = tuple(array.shape), np.dtype(array.dtype)
     settings = read_compression_settings(hdu, shape, tokenize(array))
     template = build_table_template(hdu.header, shape, dtype, settings)
-    array = array.rechunk(
-        choose_tile_chunks(array.chunks, shape, dtype, settings.tile_shape)
-    )
+    chunks = choose_tile_chunks(array.chunks, shape, dtype, settings.tile_shape)
+    if chunks != array.chunks:
+        msg = (
+            f"Rechunking from blocks of {tuple(max(axis) for axis in array.chunks)} "
+            f"to {tuple(max(axis) for axis in da.core.normalize_chunks(chunks, shape))} "
+            f"so each is a run of whole {settings.tile_shape} tiles. Chunk the "
+            "array that way to avoid it."
+        )
+        warnings.warn(msg, stacklevel=4)
+        array = da.rechunk(array, chunks)
     spill_dir.mkdir(exist_ok=True)
-    runs = array.map_blocks(
+    runs = da.map_blocks(
         compress_block_in_task,
+        array,
         shape=shape,
         settings=settings,
         columns=template.columns,

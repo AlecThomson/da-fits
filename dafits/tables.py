@@ -28,7 +28,6 @@ import pandas as pd
 import pyarrow as pa
 from astropy.io import fits
 from astropy.table import Table
-from dask.base import compute as compute_all
 from dask.delayed import delayed
 
 from dafits.chunks import read_chunk_target
@@ -492,6 +491,76 @@ def write_partition(
             write_all(file, memoryview(heap), heap_offset + heap_start)
 
 
+class TablePlan(NamedTuple):
+    """Where each partition of a table goes in the file"""
+
+    path: str
+    """File being written"""
+    layouts: tuple[ColumnLayout, ...]
+    """How each column is written"""
+    rows_offsets: tuple[int, ...]
+    """Byte offset of each partition's first row"""
+    heap_offset: int
+    """Byte offset of the heap"""
+    heap_starts: tuple[int, ...]
+    """Where each partition's cells start in the heap"""
+
+
+def measure_partition_row(
+    frame: pd.DataFrame, partition_info: dict[str, Any] | None = None
+) -> pd.DataFrame:
+    """Measure a partition as a one-row frame, numbered as the partition.
+
+    Columns are "rows", and "width", "count" and "longest" followed by a
+    column name, so the measurements stay numbers dask can concatenate.
+    """
+    stats = measure_partition(frame)
+    row: dict[str, int] = {"rows": stats.nrows}
+    row |= {f"width {name}": value for name, value in stats.widths.items()}
+    row |= {f"count {name}": value for name, value in stats.counts.items()}
+    row |= {f"longest {name}": value for name, value in stats.longest.items()}
+    number = 0 if partition_info is None else int(partition_info["number"])
+    return pd.DataFrame({key: [value] for key, value in row.items()}, index=[number])
+
+
+def read_partition_rows(measured: pd.DataFrame) -> list[PartitionStats]:
+    """Turn the rows of `measure_partition_row` back into PartitionStats."""
+    stats = []
+    for _, row in measured.iterrows():
+        found: dict[str, dict[str, int]] = {"width": {}, "count": {}, "longest": {}}
+        for key, value in row.items():
+            kind, _, name = str(key).partition(" ")
+            if kind in found:
+                found[kind][name] = int(value)
+        stats.append(
+            PartitionStats(
+                int(row["rows"]), found["width"], found["count"], found["longest"]
+            )
+        )
+    return stats
+
+
+def write_numbered_partition(
+    frame: pd.DataFrame,
+    plan: TablePlan,
+    partition_info: dict[str, Any] | None = None,
+) -> pd.DataFrame:
+    """Write a partition where the plan puts it, as a map_partitions task."""
+    if partition_info is None:
+        msg = "write_numbered_partition needs the partition_info map_partitions passes"
+        raise ValueError(msg)
+    number = int(partition_info["number"])
+    write_partition(
+        frame,
+        plan.path,
+        plan.layouts,
+        plan.rows_offsets[number],
+        plan.heap_offset,
+        plan.heap_starts[number],
+    )
+    return pd.DataFrame({"rows": [len(frame)]}, index=[number])
+
+
 def write_table(
     frame: dd.DataFrame,
     path: str | os.PathLike[str],
@@ -529,10 +598,14 @@ def write_table(
             'use the argument "overwrite=True".'
         )
         raise OSError(msg)
-    parts = frame.to_delayed()
-    stats: list[PartitionStats] = list(
-        compute_all(*[delayed(measure_partition)(part) for part in parts])
+    empty = pd.DataFrame(
+        {name: pd.Series(dtype=dtype) for name, dtype in frame.dtypes.items()}
     )
+    meta = measure_partition_row(empty).iloc[:0]
+    measured = frame.map_partitions(
+        measure_partition_row, meta=meta, clear_divisions=True, enforce_metadata=False
+    )
+    stats = read_partition_rows(measured.compute().sort_index())
     layouts = [
         plan_column(str(name), dtype, stats) for name, dtype in frame.dtypes.items()
     ]
@@ -562,19 +635,25 @@ def write_table(
             file.write(header_bytes)
             file.truncate(data_offset + total + (-total % 2880))
         row_starts = np.cumsum([0] + [part.nrows for part in stats])
-        compute_all(
-            *[
-                delayed(write_partition)(
-                    part,
-                    str(target),
-                    layouts,
-                    data_offset + int(row_starts[number]) * width,
-                    data_offset + width * nrows,
-                    heap_starts[number],
-                )
-                for number, part in enumerate(parts)
-            ]
+        plan = TablePlan(
+            path=str(target),
+            layouts=tuple(layouts),
+            rows_offsets=tuple(
+                data_offset + int(start) * width for start in row_starts[:-1]
+            ),
+            heap_offset=data_offset + width * nrows,
+            heap_starts=tuple(heap_starts),
         )
+        # One shared key for the plan: as a keyword it would be copied into
+        # every task, each carrying the offsets of every partition
+        written = frame.map_partitions(
+            write_numbered_partition,
+            delayed(plan, pure=True),
+            meta=pd.DataFrame({"rows": pd.Series(dtype="int64")}),
+            clear_divisions=True,
+            enforce_metadata=False,
+        )
+        written.compute()
     except BaseException:
         if target == final:
             with final.open("r+b") as file:

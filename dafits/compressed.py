@@ -22,6 +22,7 @@ import numpy as np
 from astropy.io import fits
 
 from dafits.chunks import choose_chunks
+from dafits.core.codecs import lock_codec
 
 
 class CompressionSettings(NamedTuple):
@@ -234,7 +235,8 @@ def compress_with_astropy(
         hcomp_smooth=settings.hcomp_smooth,
     )
     buffer = io.BytesIO()
-    fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(buffer)
+    with lock_codec(settings.compression_type):
+        fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(buffer)
     raw = buffer.getvalue()
     with fits.open(io.BytesIO(raw), disable_image_compression=True) as hdul:
         table_header = hdul[1].header.copy()
@@ -293,10 +295,26 @@ def choose_tile_chunks(
     dtype: np.dtype[Any],
     tile_shape: tuple[int, ...],
 ) -> tuple[tuple[int, ...], ...] | tuple[int, ...]:
-    """Keep chunks that are runs of whole tiles, or choose new ones that are."""
+    """Keep chunks that are runs of whole tiles, or choose ones close to them.
+
+    The leading axes are cut to one tile and the last split axis rounded to
+    whole tiles. If that would shrink blocks to less than half their size, as
+    for chunks holding whole spectra, chunks are chosen afresh instead, so a
+    cube is never cut into far more blocks than it came in.
+    """
     if is_tile_ordered(chunks, tile_shape):
         return chunks
-    return choose_chunks(shape, dtype, tile_shape=tile_shape)
+    blocks = [max(axis) for axis in chunks]
+    split = max((a for a, size in enumerate(blocks) if size < shape[a]), default=-1)
+    sizes = list(shape)
+    for axis in range(split):
+        sizes[axis] = tile_shape[axis]
+    if split >= 0:
+        tile = tile_shape[split]
+        sizes[split] = min(shape[split], max(1, round(blocks[split] / tile)) * tile)
+    if 2 * math.prod(sizes) < math.prod(blocks):
+        return choose_chunks(shape, dtype, tile_shape=tile_shape)
+    return tuple(sizes)
 
 
 def find_first_row(

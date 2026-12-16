@@ -80,6 +80,12 @@ hdu = fits.CompImageHDU(cube, header, compression_type="RICE_1", quantize_level=
 dafits.HDUList([fits.PrimaryHDU(), hdu]).writeto("cube.fits.fz")
 ```
 
+Each block must be a run of whole tiles in the order FITS stores them, so
+other chunks are rechunked first, with a warning naming chunks that would not
+need it. cfitsio's HCOMPRESS_1 code is not safe to run on two threads at once,
+so with that compression a process compresses or decompresses one block at a
+time. Use processes (`dask.distributed`) to run it in parallel.
+
 ## Building blocks
 
 `dafits.core` is the layer underneath, for tools such as mosaickers that

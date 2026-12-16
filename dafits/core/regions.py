@@ -9,6 +9,7 @@ import numpy as np
 from astropy.io import fits
 from numpy.typing import ArrayLike, NDArray
 
+from dafits.core.codecs import lock_codec
 from dafits.core.files import (
     PositionalFile,
     choose_max_gap,
@@ -200,7 +201,10 @@ def read_with_astropy(location: DataLocation, index: Index) -> NDArray[Any]:
     with fits.open(
         location.path, memmap=False, lazy_load_hdus=True, **dict(location.open_kwargs)
     ) as hdul:
-        data = np.asarray(hdul[location.ext].section[index])
+        hdu = hdul[location.ext]
+        codec = hdu.compression_type if isinstance(hdu, fits.CompImageHDU) else None
+        with lock_codec(codec):
+            data = np.asarray(hdu.section[index])
     if data.dtype.isnative:
         return data
     return data.byteswap(inplace=data.flags.owndata).view(data.dtype.newbyteorder("="))

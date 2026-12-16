@@ -71,7 +71,10 @@ def test_to_zarr_aligns_blocks_to_shards(tmp_path: Path) -> None:
     """Blocks that split a shard are rechunked, so no two tasks write one file."""
     values = values_of("float64", (20, 30))
     lazy = da.from_array(values, chunks=(7, 11))
-    dzarr.to_zarr(lazy, tmp_path / "s.zarr", chunks=(5, 10), shards=(10, 30))
+    with pytest.warns(
+        UserWarning, match=r"Rechunking from blocks of \(7, 11\) to \(10, 30\)"
+    ):
+        dzarr.to_zarr(lazy, tmp_path / "s.zarr", chunks=(5, 10), shards=(10, 30))
     np.testing.assert_array_equal(zarr.open_array(tmp_path / "s.zarr")[:], values)
 
 

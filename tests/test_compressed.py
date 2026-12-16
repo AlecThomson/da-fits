@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import math
+import warnings
 from pathlib import Path
 from typing import Any
 
 import dafits
+import dask
 import dask.array as da
 import numpy as np
 import pytest
 from astropy.io import fits
-from dafits.compressed import choose_seed_for_row, is_tile_ordered
+from dafits.compressed import choose_seed_for_row, choose_tile_chunks, is_tile_ordered
 from dafits.hdulist import append_to_file
 
 from .conftest import values_of, wcs_header
@@ -78,12 +81,16 @@ def test_compressed_write_matches_astropy(
     # Chunks that are not runs of whole tiles, so they must be rechunked
     lazy = da.from_array(values, chunks=(2, 7, 30))
     ours = tmp_path / "dafits.fits"
-    dafits.HDUList(
+    hdus = dafits.HDUList(
         [
             fits.PrimaryHDU(),
             fits.CompImageHDU(lazy, wcs_header(3), tile_shape=tile, **settings),
         ]
-    ).writeto(ours)
+    )
+    with pytest.warns(
+        UserWarning, match=r"from blocks of \(2, 7, 30\) to \(1, 8, 30\)"
+    ):
+        hdus.writeto(ours)
     expected, expected_header = read_back(reference)
     got, got_header = read_back(ours)
     assert got.dtype == expected.dtype
@@ -111,7 +118,10 @@ def test_compressed_write_is_reproducible(tmp_path: Path, dither_seed: int) -> N
             dither_seed=dither_seed,
             tile_shape=(1, 4, 30),
         )
-        dafits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
+        with warnings.catch_warnings():
+            # (3, 11, 30) is rechunked to whole tiles, and says so
+            warnings.simplefilter("ignore", UserWarning)
+            dafits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
         contents.add(path.read_bytes())
     assert len(contents) == 1
 
@@ -234,3 +244,36 @@ def test_hcompress_matches_astropy(tmp_path: Path, hcomp_scale: float) -> None:
         ours
     )
     np.testing.assert_array_equal(read_back(ours)[0], read_back(reference)[0])
+
+
+def test_hcompress_on_parallel_threads(tmp_path: Path) -> None:
+    # cfitsio's HCompress is not thread-safe, so blocks must take turns
+    values = values_of("int32", (1024, 64)) // 1024
+    settings: dict[str, Any] = {
+        "compression_type": "HCOMPRESS_1",
+        "tile_shape": (16, 64),
+    }
+    path = tmp_path / "hcompress.fits"
+    lazy = da.from_array(values, chunks=(16, 64))
+    with dask.config.set(scheduler="threads", num_workers=8):
+        dafits.HDUList(
+            [fits.PrimaryHDU(), fits.CompImageHDU(lazy, **settings)]
+        ).writeto(path)
+        np.testing.assert_array_equal(read_back(path)[0], values)
+        with dafits.open(path, chunks=(16, 64)) as hdul:
+            np.testing.assert_array_equal(hdul[1].data.compute(), values)
+
+
+def test_choose_tile_chunks_keeps_cuts_or_chooses_afresh() -> None:
+    shape, dtype, tile = (1000, 4000, 4000), np.dtype("float32"), (1, 8, 30)
+    ordered = da.core.normalize_chunks((1, 400, 4000), shape)
+    assert choose_tile_chunks(ordered, shape, dtype, tile) == ordered
+    near = da.core.normalize_chunks((2, 7, 4000), shape)
+    assert choose_tile_chunks(near, shape, dtype, tile) == (1, 8, 4000)
+    # Whole spectra: cutting the leading axes would make 1 x 8 x 90 blocks
+    spectra = da.core.normalize_chunks((1000, 100, 100), shape)
+    chosen = da.core.normalize_chunks(
+        choose_tile_chunks(spectra, shape, dtype, tile), shape
+    )
+    assert is_tile_ordered(chosen, tile)
+    assert 2 * math.prod(max(axis) for axis in chosen) >= 1000 * 100 * 100

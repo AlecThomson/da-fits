@@ -7,6 +7,7 @@ reading and writing regions of it by byte offset.
 
 from __future__ import annotations
 
+from dafits.core.codecs import lock_codec
 from dafits.core.create import append_image, build_image_header, create
 from dafits.core.location import DataLocation, locate, locate_in_hdulist
 from dafits.core.regions import read_region, write_region
@@ -20,6 +21,7 @@ __all__ = [
     "create",
     "locate",
     "locate_in_hdulist",
+    "lock_codec",
     "read_region",
     "write_region",
 ]

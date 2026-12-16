@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 import numpy as np
 from astropy.io import fits
 
+from dafits.core.codecs import lock_codec
 from dafits.core.files import is_remote, measure_file_size
 
 
@@ -187,7 +188,9 @@ def inspect_hdu(
     # A one-value read is the only public way to learn the dtype astropy scales
     # or decompresses to without reading the data. Length-1 slices, not ints:
     # astropy scales a scalar to float64 whatever the array would scale to.
-    probe = np.asarray(hdu.section[(slice(0, 1),) * len(shape)])
+    codec = hdu.compression_type if isinstance(hdu, fits.CompImageHDU) else None
+    with lock_codec(codec):
+        probe = np.asarray(hdu.section[(slice(0, 1),) * len(shape)])
     values = probe.dtype.newbyteorder("=").str
     return HDUFacts(index, shape, values, values, -1)
 

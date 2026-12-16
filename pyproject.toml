@@ -123,7 +123,15 @@ disallow_untyped_defs = true
 disallow_incomplete_defs = true
 
 [[tool.mypy.overrides]]
-module = ["astropy.*", "xradio.*", "distributed.*", "fsspec.*", "pandas.*", "pyarrow.*"]
+module = [
+  "astropy.*",
+  "cloudpickle.*",
+  "distributed.*",
+  "fsspec.*",
+  "pandas.*",
+  "pyarrow.*",
+  "xradio.*",
+]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

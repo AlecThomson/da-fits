@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import os
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -31,6 +32,23 @@ def is_aligned(chunks: tuple[tuple[int, ...], ...], unit: tuple[int, ...]) -> bo
     return all(
         all(size % step == 0 for size in axis[:-1])
         for axis, step in zip(chunks, unit, strict=True)
+    )
+
+
+def align_to_units(
+    chunks: tuple[tuple[int, ...], ...],
+    unit: tuple[int, ...],
+    shape: tuple[int, ...],
+) -> tuple[int, ...]:
+    """Round each axis's largest block to the nearest whole number of units.
+
+    Rechunking to blocks near the old ones keeps the rechunk graph close to
+    the number of blocks; rechunking to the unit itself can multiply it many
+    times over when the unit is small.
+    """
+    return tuple(
+        min(size, max(1, round(max(axis) / step)) * step)
+        for axis, step, size in zip(chunks, unit, shape, strict=True)
     )
 
 
@@ -98,7 +116,14 @@ def prepare_source(
     store_chunks = chunks or choose_store_chunks(array)
     unit = find_write_unit(store_chunks, shards)
     if not is_aligned(array.chunks, unit):
-        array = array.rechunk(unit)
+        aligned = align_to_units(array.chunks, unit, tuple(array.shape))
+        msg = (
+            f"Rechunking from blocks of {tuple(max(axis) for axis in array.chunks)} "
+            f"to {aligned}, whole numbers of the {unit} zarr writes, so no two "
+            "tasks write one file. Chunk the array that way to avoid it."
+        )
+        warnings.warn(msg, stacklevel=3)
+        array = array.rechunk(aligned)
     return array, store_chunks
 
 
