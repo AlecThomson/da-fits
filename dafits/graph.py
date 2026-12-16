@@ -1,12 +1,15 @@
-"""Building dask arrays that read FITS data lazily, one task per block."""
+"""Building dask graphs that read and write FITS data, one task per block."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import dask.array as da
 import numpy as np
+from dask.base import compute as compute_all
 from dask.base import tokenize
+from dask.delayed import Delayed, delayed
 from numpy.typing import NDArray
 
 from dafits.core import DataLocation, read_region
@@ -54,3 +57,28 @@ def build_dask_array(
         meta=np.empty((0,) * location.ndim, dtype=location.dtype),
         name=name,
     )
+
+
+def finish_stores(_stored: Any) -> None:
+    """Stand for a set of stores as one task, once they are all done."""
+
+
+def store_blocks(
+    sources: Sequence[Any], targets: Sequence[Any], *, compute: bool
+) -> Delayed | None:
+    """Store dask arrays into targets in one computation, without a lock.
+
+    Each target takes `target[region] = block` from many tasks at once, so
+    it must be safe to write to in parallel.
+
+    Returns:
+        Delayed | None: None once written, or a single `Delayed` for the
+        stores when `compute` is False.
+    """
+    if not sources:
+        return None
+    stored = da.store(list(sources), list(targets), lock=False, compute=False)
+    if compute:
+        compute_all(stored)
+        return None
+    return delayed(finish_stores, pure=False)(stored)

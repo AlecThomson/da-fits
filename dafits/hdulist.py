@@ -32,6 +32,7 @@ from dafits.compressed import (
 from dafits.core import DataLocation, FitsTarget, build_image_header, write_region
 from dafits.core.create import make_location, reserve_hdu
 from dafits.core.files import is_remote, strip_file_scheme
+from dafits.graph import store_blocks
 
 
 def is_dask(data: Any) -> bool:
@@ -313,9 +314,7 @@ def write_hdus(
                 delayed(pick_target, pure=False)(layout, index)
                 for index, _ in planned.images
             ]
-            stored = store_pending(
-                list(zip(sources, targets, strict=True)), compute=False
-            )
+            stored = store_blocks(sources, targets, compute=False)
             return delayed(finish_writes, pure=False)([layout, stored], str(spill_dir))
         runs = (
             list(compute_all(*planned.runs))
@@ -324,28 +323,13 @@ def write_hdus(
         )
         locations = lay_out_hdus(path, offset, first_ext, planned.plans, runs)
         targets = [pick_target(locations, index) for index, _ in planned.images]
-        return store_pending(list(zip(sources, targets, strict=True)), compute=compute)
+        return store_blocks(sources, targets, compute=compute)
     except BaseException:
         shutil.rmtree(spill_dir, ignore_errors=True)
         raise
     finally:
         if compute:
             shutil.rmtree(spill_dir, ignore_errors=True)
-
-
-def store_pending(
-    pending: Sequence[tuple[da.Array, FitsTarget | Delayed]], *, compute: bool
-) -> Delayed | None:
-    """Store dask arrays into their places in one computation, or return it lazily."""
-    if not pending:
-        return None
-    sources: list[Any] = [array for array, _ in pending]
-    targets: list[Any] = [target for _, target in pending]
-    stored = da.store(sources, targets, lock=False, compute=False)
-    if compute:
-        compute_all(stored)
-        return None
-    return stored
 
 
 def rename_into_place(_stored: Any, partial: str, final: str) -> None:
