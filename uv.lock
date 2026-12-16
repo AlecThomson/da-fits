@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -320,19 +320,19 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "astropy", specifier = ">=7.0" },
+    { name = "astropy", specifier = ">=8.0.3" },
     { name = "dask", extras = ["array"], specifier = ">=2025.5" },
     { name = "dask", extras = ["dataframe"], marker = "extra == 'all'", specifier = ">=2025.5" },
     { name = "dask", extras = ["dataframe"], marker = "extra == 'tables'", specifier = ">=2025.5" },
     { name = "fsspec", marker = "extra == 'all'", specifier = ">=2024.2" },
     { name = "fsspec", marker = "extra == 'remote'", specifier = ">=2024.2" },
-    { name = "numpy", specifier = ">=1.24" },
-    { name = "pandas", marker = "extra == 'all'", specifier = ">=2.1" },
-    { name = "pandas", marker = "extra == 'tables'", specifier = ">=2.1" },
-    { name = "pyarrow", marker = "extra == 'all'", specifier = ">=14" },
-    { name = "pyarrow", marker = "extra == 'tables'", specifier = ">=14" },
-    { name = "xarray", marker = "extra == 'all'", specifier = ">=2024.1" },
-    { name = "xarray", marker = "extra == 'xarray'", specifier = ">=2024.1" },
+    { name = "numpy", specifier = ">=2.0" },
+    { name = "pandas", marker = "extra == 'all'", specifier = ">=2.2.2" },
+    { name = "pandas", marker = "extra == 'tables'", specifier = ">=2.2.2" },
+    { name = "pyarrow", marker = "extra == 'all'", specifier = ">=16.1" },
+    { name = "pyarrow", marker = "extra == 'tables'", specifier = ">=16.1" },
+    { name = "xarray", marker = "extra == 'all'", specifier = ">=2024.6" },
+    { name = "xarray", marker = "extra == 'xarray'", specifier = ">=2024.6" },
     { name = "zarr", marker = "extra == 'all'", specifier = ">=3" },
     { name = "zarr", marker = "extra == 'zarr'", specifier = ">=3" },
 ]
