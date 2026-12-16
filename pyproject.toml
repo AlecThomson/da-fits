@@ -121,7 +121,7 @@ disallow_untyped_defs = true
 disallow_incomplete_defs = true
 
 [[tool.mypy.overrides]]
-module = ["astropy.*", "xradio.*", "distributed.*", "fsspec.*"]
+module = ["astropy.*", "xradio.*", "distributed.*", "fsspec.*", "pandas.*", "pyarrow.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -133,8 +133,8 @@ follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 # dask's public API is largely untyped.
-module = ["dafits.chunks", "dafits.graph", "dafits.hdulist", "dafits.xarray",
-  "dafits.zarr", "tests.*"]
+module = ["dafits.chunks", "dafits.graph", "dafits.hdulist", "dafits.tables",
+  "dafits.xarray", "dafits.zarr", "tests.*"]
 disallow_untyped_calls = false
 warn_return_any = false
 
