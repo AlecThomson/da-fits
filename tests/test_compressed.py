@@ -1,0 +1,236 @@
+"""Tile-compressed writes of dask data, checked against astropy's own."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import dafits
+import dask.array as da
+import numpy as np
+import pytest
+from astropy.io import fits
+from dafits.compressed import choose_seed_for_row, is_tile_ordered
+from dafits.hdulist import append_to_file
+
+from .conftest import values_of, wcs_header
+
+CASES: list[tuple[str, dict[str, Any]]] = [
+    ("float32", {"compression_type": "GZIP_2", "quantize_level": 0}),
+    ("float64", {"compression_type": "GZIP_1", "quantize_level": 0}),
+    (
+        "float32",
+        {
+            "compression_type": "RICE_1",
+            "quantize_level": 8,
+            "quantize_method": 1,
+            "dither_seed": 42,
+        },
+    ),
+    (
+        "float64",
+        {
+            "compression_type": "GZIP_2",
+            "quantize_level": 16,
+            "quantize_method": 2,
+            "dither_seed": 9999,
+        },
+    ),
+    ("float32", {"compression_type": "RICE_1", "quantize_level": 4}),
+    ("int16", {"compression_type": "RICE_1"}),
+    ("uint16", {"compression_type": "RICE_1"}),
+    ("int32", {"compression_type": "GZIP_2"}),
+    ("uint8", {"compression_type": "PLIO_1"}),
+    ("int8", {"compression_type": "GZIP_1"}),
+    ("float32", {"compression_type": "NOCOMPRESS"}),
+]
+
+
+def cube_of(dtype: str) -> np.ndarray[Any, Any]:
+    """A cube with NaNs if floats, to check blanks survive quantization."""
+    values = values_of(dtype, (5, 20, 30))
+    if values.dtype.kind == "f":
+        values[1, 3, 4] = np.nan
+        values[4, 19, :] = np.nan
+    return values
+
+
+def read_back(path: Path) -> tuple[np.ndarray[Any, Any], fits.Header]:
+    """Read a compressed image with astropy."""
+    with fits.open(path) as hdul:
+        return hdul[1].data.copy(), hdul[1].header.copy()
+
+
+@pytest.mark.parametrize(("dtype", "settings"), CASES)
+def test_compressed_write_matches_astropy(
+    tmp_path: Path, dtype: str, settings: dict[str, Any]
+) -> None:
+    """Dask blocks compressed apart decompress to what astropy's own file holds."""
+    values = cube_of(dtype)
+    tile = (1, 8, 30)
+    reference = tmp_path / "astropy.fits"
+    fits.HDUList(
+        [
+            fits.PrimaryHDU(),
+            fits.CompImageHDU(values, wcs_header(3), tile_shape=tile, **settings),
+        ]
+    ).writeto(reference)
+    # Chunks that are not runs of whole tiles, so they must be rechunked
+    lazy = da.from_array(values, chunks=(2, 7, 30))
+    ours = tmp_path / "dafits.fits"
+    dafits.HDUList(
+        [
+            fits.PrimaryHDU(),
+            fits.CompImageHDU(lazy, wcs_header(3), tile_shape=tile, **settings),
+        ]
+    ).writeto(ours)
+    expected, expected_header = read_back(reference)
+    got, got_header = read_back(ours)
+    assert got.dtype == expected.dtype
+    np.testing.assert_array_equal(got, expected)
+    assert list(got_header.items()) == list(expected_header.items())
+    assert not list(tmp_path.glob(".*"))
+
+
+@pytest.mark.parametrize("dither_seed", [0, 1234])
+def test_compressed_write_is_reproducible(tmp_path: Path, dither_seed: int) -> None:
+    """The same array compresses to the same bytes, and with a seed given,
+    whatever the chunks."""
+    values = cube_of("float32")
+    chunkings = [(1, 20, 30), (1, 20, 30)]
+    if dither_seed:
+        chunkings += [(5, 20, 30), (3, 11, 30)]
+    contents = set()
+    for number, chunks in enumerate(chunkings):
+        path = tmp_path / f"{number}.fits"
+        hdu = fits.CompImageHDU(
+            da.from_array(values, chunks=chunks),
+            compression_type="RICE_1",
+            quantize_level=4,
+            quantize_method=1,
+            dither_seed=dither_seed,
+            tile_shape=(1, 4, 30),
+        )
+        dafits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
+        contents.add(path.read_bytes())
+    assert len(contents) == 1
+
+
+def test_open_reads_compressed_writes(tmp_path: Path) -> None:
+    values = values_of("int32", (4, 16, 16))
+    path = tmp_path / "rice.fits"
+    hdu = fits.CompImageHDU(da.from_array(values, chunks=(1, 16, 16)), name="SCI")
+    dafits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
+    with dafits.open(path) as hdul:
+        assert hdul["SCI"].header["EXTNAME"] == "SCI"
+        np.testing.assert_array_equal(hdul["SCI"].data.compute(), values)
+
+
+@pytest.mark.parametrize("compute", [True, False])
+def test_compressed_beside_plain_images(tmp_path: Path, compute: bool) -> None:
+    """Compressed and uncompressed dask images, and a table, in one file."""
+    plain = values_of("float32", (6, 10, 12), seed=1)
+    packed = values_of("int16", (3, 40, 50), seed=2)
+    after = values_of("float64", (5, 7), seed=3)
+    table = fits.BinTableHDU.from_columns([fits.Column("A", "J", array=[1, 2, 3])])
+    path = tmp_path / "mixed.fits"
+    written = dafits.HDUList(
+        [
+            fits.PrimaryHDU(da.from_array(plain, chunks=(2, 10, 12))),
+            fits.CompImageHDU(
+                da.from_array(packed, chunks=(1, 20, 50)), tile_shape=(1, 10, 50)
+            ),
+            table,
+            fits.ImageHDU(da.from_array(after, chunks=(2, 7))),
+        ]
+    ).writeto(path, compute=compute)
+    if not compute:
+        assert not path.exists()
+        assert written is not None
+        written.compute()
+    with fits.open(path) as hdul:
+        np.testing.assert_array_equal(hdul[0].data, plain)
+        np.testing.assert_array_equal(hdul[1].data, packed)
+        np.testing.assert_array_equal(hdul[2].data["A"], [1, 2, 3])
+        np.testing.assert_array_equal(hdul[3].data, after)
+    assert not list(tmp_path.glob(".*"))
+
+
+def test_compressed_append(tmp_path: Path) -> None:
+    path = tmp_path / "grow.fits"
+    fits.writeto(path, np.zeros((2, 2), "float32"))
+    values = values_of("uint16", (10, 10))
+    append_to_file(path, [fits.CompImageHDU(da.from_array(values, chunks=(5, 10)))])
+    with fits.open(path) as hdul:
+        np.testing.assert_array_equal(hdul[0].data, np.zeros((2, 2)))
+        np.testing.assert_array_equal(hdul[1].data, values)
+    assert not list(tmp_path.glob(".*"))
+
+
+def test_failed_compression_leaves_no_spill(tmp_path: Path) -> None:
+    def explode(_block: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    lazy = da.zeros((4, 8, 8), chunks=(1, 8, 8), dtype="float32").map_blocks(
+        explode, dtype="float32"
+    )
+    hdu = fits.CompImageHDU(lazy, compression_type="GZIP_2")
+    with pytest.raises(RuntimeError, match="boom"):
+        dafits.HDUList([fits.PrimaryHDU(), hdu]).writeto(tmp_path / "x.fits")
+    assert not list(tmp_path.iterdir())
+
+
+def test_tile_order() -> None:
+    tile = (1, 8, 30)
+    assert is_tile_ordered(((1, 1, 1), (20,), (30,)), tile)
+    assert is_tile_ordered(((1, 1), (8, 8, 4), (30,)), tile)
+    assert is_tile_ordered(((2,), (20,), (30,)), tile)
+    assert not is_tile_ordered(((2,), (8, 8, 4), (30,)), tile)
+    assert not is_tile_ordered(((1, 1), (7, 7, 6), (30,)), tile)
+    assert not is_tile_ordered(((1,), (20,), (15, 15)), tile)
+
+
+def test_seed_for_row_wraps() -> None:
+    assert choose_seed_for_row(1, 0) == 1
+    assert choose_seed_for_row(42, 10) == 52
+    assert choose_seed_for_row(9999, 2) == 1
+    assert choose_seed_for_row(10000, 10000) == 10000
+
+
+def test_compressed_write_under_distributed(tmp_path: Path) -> None:
+    distributed = pytest.importorskip("distributed")
+    values = values_of("float32", (6, 32, 64))
+    with (
+        distributed.LocalCluster(
+            n_workers=2, threads_per_worker=1, processes=True, dashboard_address=None
+        ) as cluster,
+        distributed.Client(cluster),
+    ):
+        lazy = da.from_array(values, chunks=(1, 32, 64)) * 2
+        hdu = fits.CompImageHDU(
+            lazy, compression_type="GZIP_2", quantize_level=0, tile_shape=(1, 8, 64)
+        )
+        dafits.HDUList([fits.PrimaryHDU(), hdu]).writeto(tmp_path / "out.fits")
+    with fits.open(tmp_path / "out.fits") as hdul:
+        np.testing.assert_array_equal(hdul[1].data, values * 2)
+
+
+@pytest.mark.parametrize("hcomp_scale", [0, 2.5])
+def test_hcompress_matches_astropy(tmp_path: Path, hcomp_scale: float) -> None:
+    values = values_of("int32", (64, 48)) // 1024
+    settings: dict[str, Any] = {
+        "compression_type": "HCOMPRESS_1",
+        "hcomp_scale": hcomp_scale,
+        "tile_shape": (16, 48),
+    }
+    reference = tmp_path / "astropy.fits"
+    fits.HDUList([fits.PrimaryHDU(), fits.CompImageHDU(values, **settings)]).writeto(
+        reference
+    )
+    ours = tmp_path / "dafits.fits"
+    lazy = da.from_array(values, chunks=(32, 48))
+    dafits.HDUList([fits.PrimaryHDU(), fits.CompImageHDU(lazy, **settings)]).writeto(
+        ours
+    )
+    np.testing.assert_array_equal(read_back(ours)[0], read_back(reference)[0])
