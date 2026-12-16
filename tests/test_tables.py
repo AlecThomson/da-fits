@@ -104,6 +104,67 @@ def test_read_table_selects_rows_and_columns(table_file: Path) -> None:
         ]
 
 
+@pytest.mark.parametrize("name", [column.name for column in make_columns()])
+def test_read_table_reads_each_column_alone(table_file: Path, name: str) -> None:
+    """A column decodes the same without its neighbours, whose cards are renumbered."""
+    frame = tables.read_table(table_file, rows_per_partition=7)
+    whole = frame.compute()
+    pd.testing.assert_series_equal(frame[name].compute(), whole[name])
+
+
+def test_read_table_keeps_only_the_columns_used(
+    table_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = []
+    read = tables._read_rows
+
+    def record(*args: Any) -> bytearray:
+        rows = read(*args)
+        kept.append(len(rows))
+        return bytearray(rows)
+
+    frame = tables.read_table(table_file)
+    monkeypatch.setattr(tables, "_read_rows", record)
+    frame[frame["flag"]].groupby("u1")["f8"].mean().compute(scheduler="sync")
+    # flag is 1 byte, u1 is 1 and f8 is 8
+    assert kept == [NROWS * 10]
+
+
+def test_read_rows_in_pieces(table_file: Path) -> None:
+    """Rows read a few at a time match rows read at once."""
+    header, names, offset = tables._locate_table(str(table_file), 1, {})
+    width = header["NAXIS1"]
+    source = tables._TableSource(
+        str(table_file), offset, header.tostring(), names, width, NROWS, 0, ()
+    )
+    _, keep = tables._select_columns(header, names, ["vec", "i2", "name"])
+    whole = tables._read_rows(source, 2, 19, keep)
+    assert len(whole) == 19 * (24 + 2 + 8)
+    assert tables._read_rows(source, 2, 19, keep, max_read=3 * width) == whole
+
+
+def test_read_table_takes_names_in_any_case(table_file: Path) -> None:
+    frame = tables.read_table(table_file, columns=["NAME", "F8"]).compute()
+    assert list(frame.columns) == ["NAME", "F8"]
+    with fits.open(table_file) as hdul:
+        np.testing.assert_array_equal(frame["F8"], hdul[1].data["f8"])
+        assert list(frame["NAME"]) == list(hdul[1].data["name"])
+
+
+def test_read_table_strips_padded_strings(tmp_path: Path) -> None:
+    """Strings padded with spaces or nulls, or blank, read as astropy reads them."""
+    path = tmp_path / "strings.fits"
+    column = fits.Column("s", "6A", array=["a", "b  ", "", " c", "abcdef"])
+    fits.BinTableHDU.from_columns([column]).writeto(path)
+    frame = tables.read_table(path).compute()
+    assert list(frame["s"]) == list(fits.getdata(path, 1)["s"])
+
+
+def test_read_table_refuses_unknown_columns(table_file: Path) -> None:
+    with pytest.raises(KeyError, match="nope"):
+        tables.read_table(table_file, columns=["f8", "nope"])
+
+
 def test_read_table_refuses_images(table_file: Path) -> None:
     with pytest.raises(TypeError, match="not a binary table"):
         tables.read_table(table_file, 0)
