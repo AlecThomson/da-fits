@@ -132,9 +132,21 @@ cube = xr.open_dataarray("cube.fits", engine="dafits", chunks={})
 cube.isel(freq=slice(0, 10)).dafits.to_fits("first-ten.fits")
 ```
 
-Dimensions are named from the CTYPEs (`ra`, `dec`, `freq`, ...). Axes with
-a linear world coordinate get it as a coordinate, and `to_fits` sets CRVAL,
-CRPIX and CDELT from them, so a slice keeps a correct WCS.
+Dimensions are named from the CTYPEs (`ra`, `dec`, `freq`, ...). Axes with a
+world coordinate of their own get it as a coordinate, and every axis gets a
+pixel coordinate (`ra_pixel`, ...) that follows the data as you select.
+`to_fits` uses it to move the WCS, with astropy, so a cropped, strided, flipped
+or binned image keeps a correct one, whatever its axes measure:
+
+- `isel(freq=3)` is written with a length-1 axis, so it keeps its frequency.
+- If you change a linear coordinate, such as `freq`, your values are written.
+- BUNIT follows `attrs["units"]`. The beam is left as it was.
+- What a single header cannot describe is refused: unevenly spaced pixels, and
+  a WCS that needs tables from other HDUs (`-TAB` axes, distortion tables).
+  So is flipping an image with SIP distortion.
+
+Only the xarray interface does this. Slicing a dask array from `dafits.open` or
+`getdata` leaves its header alone, as slicing an array from astropy does.
 
 ## Tables
 
