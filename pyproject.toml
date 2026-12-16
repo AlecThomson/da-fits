@@ -77,8 +77,14 @@ Changelog = "https://github.com/AlecThomson/da-fits/releases"
 version.source = "vcs"
 build.hooks.vcs.version-file = "dafits/_version.py"
 
+# Metadata 2.4: twine 6.2, which build-and-inspect-python-package pins,
+# rejects the 2.5 that hatchling writes by default. Drop once it moves on.
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+
 [tool.hatch.build.targets.wheel]
 packages = ["dafits"]
+core-metadata-version = "2.4"
 
 [project.entry-points."xarray.backends"]
 dafits = "dafits.xarray:DafitsBackendEntrypoint"
