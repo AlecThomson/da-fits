@@ -20,6 +20,7 @@ from dafits.chunks import AxisName, ChunkSpec, _normalize_chunk_spec
 from dafits.core import (
     DataLocation,
     Ext,
+    ImageHDUType,
     Index,
     _choose_storage,
     _fingerprint_file,
@@ -137,7 +138,7 @@ def _build_dask_array(
 
 def _has_image_data(hdu: fits.PrimaryHDU | fits.hdu.base.ExtensionHDU) -> bool:
     """Whether an HDU is an image holding at least one value."""
-    if not isinstance(hdu, (fits.PrimaryHDU, fits.ImageHDU)):
+    if not isinstance(hdu, ImageHDUType):
         return False
     shape = tuple(hdu.shape)
     return bool(shape) and 0 not in shape

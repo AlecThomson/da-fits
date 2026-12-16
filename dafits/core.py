@@ -30,6 +30,7 @@ __all__ = [
     "DataLocation",
     "Ext",
     "FitsTarget",
+    "ImageHDUType",
     "Index",
     "append_image",
     "build_image_header",
@@ -143,6 +144,9 @@ def _measure_file_size(
 Ext: TypeAlias = int | str | tuple[str, int]
 """An HDU by index, EXTNAME, or (EXTNAME, EXTVER), as astropy takes them"""
 
+ImageHDUType: TypeAlias = fits.PrimaryHDU | fits.ImageHDU
+"""An HDU astropy reads as an image (CompImageHDU subclasses ImageHDU)"""
+
 FrozenOptions: TypeAlias = tuple[tuple[str, object], ...]
 """Keyword arguments as sorted (key, value) pairs, hashable and stable to tokenize"""
 
@@ -223,9 +227,8 @@ def lock_codec(compression_type: str | None) -> Generator[None]:
         yield
 
 
-def _compression_type(hdu: fits.PrimaryHDU | fits.ImageHDU) -> str | None:
+def _compression_type(hdu: ImageHDUType) -> str | None:
     """The ZCMPTYPE of a compressed image HDU, or None for any other HDU."""
-    # CompImageHDU subclasses ImageHDU, so it arrives as one
     return hdu.compression_type if isinstance(hdu, fits.CompImageHDU) else None
 
 
@@ -298,7 +301,7 @@ def _astropy_open_kwargs(
     return kwargs
 
 
-def _read_dtype_through_astropy(hdu: fits.PrimaryHDU | fits.ImageHDU) -> str:
+def _read_dtype_through_astropy(hdu: ImageHDUType) -> str:
     """The dtype astropy scales or decompresses an HDU to, from one value.
 
     A one-value read is the only public way to learn it without reading the
@@ -357,7 +360,7 @@ def locate_in_hdulist(
     path = str(path)
     hdu = hdul[ext]
     index = hdul.index_of(hdu)
-    if not isinstance(hdu, (fits.PrimaryHDU, fits.ImageHDU)):
+    if not isinstance(hdu, ImageHDUType):
         msg = f"HDU {ext} is a {type(hdu).__name__}, not an image"
         raise TypeError(msg)
     shape = tuple(hdu.shape)

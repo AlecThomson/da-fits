@@ -34,6 +34,7 @@ from dafits.chunks import choose_chunks
 from dafits.core import (
     DataLocation,
     FitsTarget,
+    ImageHDUType,
     _is_remote,
     _make_location,
     _pad_to_blocks,
@@ -567,7 +568,7 @@ def _plan_compressed_hdu(
     return _CompressedPlan(template), runs
 
 
-def _plan_image(hdu: fits.PrimaryHDU | fits.ImageHDU, primary: bool) -> _ImagePlan:
+def _plan_image(hdu: ImageHDUType, primary: bool) -> _ImagePlan:
     """Plan an uncompressed image, its values held back if they are dask's."""
     data = hdu.data
     if data is None:
@@ -593,9 +594,7 @@ def _plan_hdus(
         plan: _ImagePlan | _CompressedPlan | _SerializedPlan
         if isinstance(hdu, fits.CompImageHDU) and isinstance(hdu.data, da.Array):
             plan, runs = _plan_compressed_hdu(hdu, spill_dir, index)
-        elif isinstance(hdu, (fits.PrimaryHDU, fits.ImageHDU)) and not isinstance(
-            hdu, fits.CompImageHDU
-        ):
+        elif isinstance(hdu, ImageHDUType) and not isinstance(hdu, fits.CompImageHDU):
             plan = _plan_image(hdu, primary)
             if isinstance(hdu.data, da.Array) and math.prod(
                 _check_known_shape(hdu.data).shape
