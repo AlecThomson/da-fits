@@ -145,8 +145,8 @@ catalogue = dafits.tables.read_table("catalogue.fits", "SOURCES")  # dask DataFr
 dafits.tables.write_table(catalogue[catalogue.flux > 1], "bright.fits")
 ```
 
-Columns of several values per row become Arrow fixed-size lists, and
-variable-length columns Arrow lists.
+Tables are loaded lazily. Columns of several values per row become Arrow
+fixed-size lists, and variable-length columns Arrow lists.
 
 ## Development
 

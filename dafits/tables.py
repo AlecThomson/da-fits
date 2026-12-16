@@ -3,6 +3,7 @@
 Each partition reads its rows by byte offset, and only the stretch of the
 heap its variable-length cells point to, then has astropy decode them, so
 scaled, logical, string and unsigned columns read as astropy reads them.
+dask says which columns a computation uses, and only those are kept in memory.
 Columns of several values per row become Arrow fixed-size lists, and
 variable-length columns Arrow lists.
 
@@ -54,6 +55,8 @@ class _TableSource(NamedTuple):
     """Byte offset of the first row"""
     header: str
     """The table's header"""
+    names: tuple[str, ...]
+    """Names of its columns"""
     row_bytes: int
     """NAXIS1"""
     nrows: int
@@ -169,16 +172,21 @@ def _to_list_series(cells: Sequence[object], index: pd.Index) -> pd.Series:
     return pd.Series(pd.arrays.ArrowExtensionArray(lists), index=index)
 
 
+def _to_string_series(values: NDArray[np.bytes_], index: pd.Index) -> pd.Series:
+    """Turn the bytes of a string column into an Arrow string Series.
+
+    Straight to Arrow, as making a Python string of each value takes longer than
+    everything else a read does.
+    """
+    strings = pa.array(np.char.rstrip(values)).cast(pa.string())
+    return pd.Series(pd.array(strings, dtype=pd.StringDtype("pyarrow")), index=index)
+
+
 def _to_series(values: NDArray[np.generic], index: pd.Index) -> pd.Series:
     """Turn a column astropy decoded into a pandas Series."""
     if values.dtype == object:
-        cells = list(values)
-        if cells and isinstance(cells[0], str):
-            return pd.Series(cells, index=index, dtype=object)
-        return _to_list_series(cells, index)
+        return _to_list_series(list(values), index)
     array = np.asarray(values)
-    if array.dtype.kind in {"U", "S"}:
-        return pd.Series(array.astype(str).astype(object), index=index)
     array = array.astype(array.dtype.newbyteorder("="), copy=False)
     if array.ndim == 1:
         return pd.Series(array, index=index)
@@ -188,37 +196,98 @@ def _to_series(values: NDArray[np.generic], index: pd.Index) -> pd.Series:
     return pd.Series(pd.arrays.ArrowExtensionArray(lists), index=index)
 
 
+def _select_columns(
+    header: fits.Header, names: Sequence[str], columns: Sequence[str]
+) -> tuple[fits.Header, NDArray[np.bool_]]:
+    """Cut a table's header down to some columns, in the order the file has them.
+
+    Returns:
+        tuple[fits.Header, NDArray[np.bool_]]: The header, and whether each byte
+        of a row belongs to those columns.
+    """
+    widths = [
+        _measure_tform(str(header[f"TFORM{index}"]))
+        for index in range(1, header["TFIELDS"] + 1)
+    ]
+    # FITS column names are case-insensitive
+    wanted = {name.lower() for name in columns}
+    chosen = [
+        index for index, name in enumerate(names, start=1) if name.lower() in wanted
+    ]
+    selected = fits.Header()
+    for card in header.cards:
+        numbered = re.fullmatch(r"(T[A-Z]+)(\d+)", card.keyword)
+        if not numbered:
+            selected.append(card)
+        elif int(numbered[2]) in chosen:
+            position = chosen.index(int(numbered[2])) + 1
+            selected.append((f"{numbered[1]}{position}", card.value))
+    keep = np.repeat(np.isin(np.arange(1, len(widths) + 1), chosen), widths)
+    selected["TFIELDS"] = len(chosen)
+    selected["NAXIS1"] = int(keep.sum())
+    return selected, keep
+
+
+def _read_rows(
+    source: _TableSource,
+    first: int,
+    nrows: int,
+    keep: NDArray[np.bool_],
+    max_read: int = 8 * 1024**2,
+) -> bytearray:
+    """Read the kept bytes of some rows, holding at most `max_read` bytes of the rest."""
+    row_kept = int(keep.sum())
+    kept = bytearray(nrows * row_kept)
+    out = np.frombuffer(kept, np.uint8).reshape(nrows, row_kept)
+    step = max(1, max_read // source.row_bytes)
+    buffer = np.empty((min(step, nrows), source.row_bytes), np.uint8)
+    with _open_file(source.path, "rb", dict(source.storage_options)) as file:
+        for start in range(0, nrows, step):
+            rows = buffer[: min(step, nrows - start)]
+            offset = source.offset + (first + start) * source.row_bytes
+            _read_into(file, memoryview(rows).cast("B"), offset)
+            out[start : start + len(rows)] = rows[:, keep]
+    return kept
+
+
 def _read_partition(
-    rows: tuple[int, int], source: _TableSource, columns: Sequence[str] | None
+    rows: tuple[int, int], source: _TableSource, columns: Sequence[str]
 ) -> pd.DataFrame:
-    """Read rows `rows[0]` to `rows[1]` of a table into a pandas DataFrame."""
+    """Read some columns of rows `rows[0]` to `rows[1]` of a table."""
     first, stop = rows
     nrows = stop - first
-    header = fits.Header.fromstring(source.header)
-    raw = bytearray(
-        _read_bytes(source, first * source.row_bytes, nrows * source.row_bytes)
+    index = pd.RangeIndex(first, stop)
+    if not columns:
+        return pd.DataFrame(index=index)
+    header, keep = _select_columns(
+        fits.Header.fromstring(source.header), source.names, columns
     )
-    heap_start, heap_bytes = _rebase_heap(raw, header, nrows)
+    kept = _read_rows(source, first, nrows, keep)
+    heap_start, heap_bytes = _rebase_heap(kept, header, nrows)
     heap = _read_bytes(source, source.heap_offset + heap_start, heap_bytes)
     header["NAXIS2"] = nrows
     header["PCOUNT"] = heap_bytes
     header.remove("THEAP", ignore_missing=True)
-    data = bytes(raw) + heap
-    padded = data + bytes(_pad_to_blocks(len(data)) - len(data))
-    hdu = fits.BinTableHDU.fromstring(
-        header.tostring().encode("ascii") + padded, uint=True
-    )
-    index = pd.RangeIndex(first, stop)
-    names = list(columns) if columns is not None else list(hdu.columns.names)
-    return pd.DataFrame(
-        {name: _to_series(hdu.data[name], index) for name in names}, index=index
-    )
+    size = len(kept) + heap_bytes
+    padding = bytes(_pad_to_blocks(size) - size)
+    data = b"".join([header.tostring().encode("ascii"), kept, heap, padding])
+    del kept, heap  # each thread would hold its partition twice
+    hdu = fits.BinTableHDU.fromstring(data, uint=True)
+    undecoded = np.asarray(hdu.data)
+    series = {}
+    for name in columns:
+        stored = undecoded[hdu.columns[name].name]
+        if stored.dtype.kind == "S":
+            series[name] = _to_string_series(stored, index)
+        else:
+            series[name] = _to_series(hdu.data[name], index)
+    return pd.DataFrame(series, index=index, copy=False)
 
 
 def _locate_table(
     name: str, ext: Ext, options: dict[str, object]
-) -> tuple[fits.Header, int]:
-    """Read a binary table's header, and the byte offset of its first row."""
+) -> tuple[fits.Header, tuple[str, ...], int]:
+    """Read a binary table's header, column names, and the byte offset of its first row."""
     remote = _is_remote(name)
     with fits.open(
         name if remote else _strip_file_scheme(name),
@@ -231,7 +300,8 @@ def _locate_table(
         if not isinstance(hdu, fits.BinTableHDU):
             msg = f"HDU {ext!r} is a {type(hdu).__name__}, not a binary table"
             raise TypeError(msg)
-        return hdu.header.copy(), int(hdul.fileinfo(hdul.index_of(ext))["datLoc"])
+        offset = int(hdul.fileinfo(hdul.index_of(ext))["datLoc"])
+        return hdu.header.copy(), tuple(hdu.columns.names), offset
 
 
 def read_table(
@@ -243,7 +313,8 @@ def read_table(
 ) -> dd.DataFrame:
     """Read a FITS binary table as a dask DataFrame, a run of rows per partition.
 
-    The index is the row number, so the divisions are known.
+    The index is the row number, so the divisions are known. Only the columns a
+    computation uses are kept in memory, whether or not `columns` names them.
 
     Args:
         path (str | os.PathLike[str]): File, a path or URL.
@@ -260,15 +331,22 @@ def read_table(
 
     Raises:
         TypeError: Raised if the HDU is not a binary table.
+        KeyError: Raised if `columns` names one the table does not have.
     """
     name = os.fspath(path)
     options = dict(storage_options or {})
-    header, offset = _locate_table(name, ext, options)
+    header, names, offset = _locate_table(name, ext, options)
+    columns = names if columns is None else tuple(columns)
+    known = {name.lower() for name in names}
+    if unknown := [column for column in columns if column.lower() not in known]:
+        msg = f"The table has no columns {unknown}"
+        raise KeyError(msg)
     row_bytes, nrows = header["NAXIS1"], header["NAXIS2"]
     source = _TableSource(
         path=name,
         offset=offset,
         header=header.tostring(),
+        names=names,
         row_bytes=row_bytes,
         nrows=nrows,
         heap_offset=int(header.get("THEAP", row_bytes * nrows)),
@@ -284,7 +362,7 @@ def read_table(
         _read_partition,
         bounds,
         source=source,
-        columns=None if columns is None else tuple(columns),
+        columns=columns,
         meta=meta,
         divisions=divisions,
         enforce_metadata=False,
