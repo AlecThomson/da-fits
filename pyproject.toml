@@ -38,8 +38,20 @@ dependencies = [
 zarr = [
   "zarr>=3",
 ]
+remote = [
+  "fsspec>=2024.2",
+]
+tables = [
+  "dask[dataframe]>=2024.1",
+]
+xarray = [
+  "xarray>=2024.1",
+]
+all = [
+  "dafits[zarr,remote,tables,xarray]",
+]
 dev = [
-  "dafits[zarr]",
+  "dafits[all]",
   "distributed",
   "xradio>=1.4; python_version<'3.15'",
   "pytest>=6",
@@ -62,6 +74,9 @@ build.hooks.vcs.version-file = "dafits/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["dafits"]
+
+[project.entry-points."xarray.backends"]
+dafits = "dafits.xarray:DafitsBackendEntrypoint"
 
 [tool.pytest.ini_options]
 minversion = "6.0"
@@ -102,7 +117,7 @@ disallow_untyped_defs = true
 disallow_incomplete_defs = true
 
 [[tool.mypy.overrides]]
-module = ["astropy.*", "xradio.*", "distributed.*"]
+module = ["astropy.*", "xradio.*", "distributed.*", "fsspec.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

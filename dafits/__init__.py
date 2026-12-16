@@ -1,9 +1,7 @@
-"""FITS I/O with dask."""
+"""Chunked, out-of-core FITS image I/O for dask arrays."""
 
 from __future__ import annotations
 
-from dafits.io import getdata, getheader, writeto
+from dafits._version import version as __version__
 
-from ._version import version as __version__
-
-__all__ = ["__version__", "getdata", "getheader", "writeto"]
+__all__ = ["__version__"]

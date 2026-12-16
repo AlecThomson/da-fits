@@ -1,0 +1,24 @@
+"""The building blocks of dafits, without dask: where an image's data lie, and
+reading and writing regions of it by byte offset.
+
+`dafits` is built on these, and they suit any other way of running tasks
+(threads, processes, `concurrent.futures`) just as well.
+"""
+
+from __future__ import annotations
+
+from dafits.core.create import append_image, create, image_header
+from dafits.core.location import DataLocation, locate
+from dafits.core.regions import read_region, write_region
+from dafits.core.target import FitsTarget
+
+__all__ = [
+    "DataLocation",
+    "FitsTarget",
+    "append_image",
+    "create",
+    "image_header",
+    "locate",
+    "read_region",
+    "write_region",
+]
