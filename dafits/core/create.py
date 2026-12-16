@@ -11,11 +11,11 @@ import numpy as np
 from astropy.io import fits
 from numpy.typing import DTypeLike
 
-from dafits.core.files import local_path
-from dafits.core.location import DataLocation, direct_values_dtype, stored_dtype_for
+from dafits.core.files import strip_file_scheme
+from dafits.core.location import DataLocation, choose_storage, find_direct_dtype
 
 
-def padded_size(nbytes: int) -> int:
+def pad_to_blocks(nbytes: int) -> int:
     """Bytes a FITS header or data unit takes once padded to whole 2880-byte blocks."""
     return -(-nbytes // 2880) * 2880
 
@@ -39,7 +39,7 @@ def is_structural(keyword: str) -> bool:
     } or bool(re.fullmatch(r"NAXIS\d+", keyword))
 
 
-def image_header(
+def build_image_header(
     header: fits.Header | None,
     shape: tuple[int, ...],
     dtype: DTypeLike,
@@ -62,7 +62,7 @@ def image_header(
     Returns:
         fits.Header: The header.
     """
-    _, bitpix, bzero = stored_dtype_for(np.dtype(dtype))
+    _, bitpix, bzero = choose_storage(np.dtype(dtype))
     cards: list[tuple[str, Any]] = (
         [("SIMPLE", True)] if primary else [("XTENSION", "IMAGE")]
     )
@@ -90,8 +90,8 @@ def reserve_hdu(path: str | Path, offset: int, header: fits.Header, nbytes: int)
     """
     header_bytes = header.tostring().encode("ascii")
     data_offset = offset + len(header_bytes)
-    end = data_offset + padded_size(nbytes)
-    with Path(local_path(str(path))).open("r+b") as file:
+    end = data_offset + pad_to_blocks(nbytes)
+    with Path(strip_file_scheme(str(path))).open("r+b") as file:
         file.seek(offset)
         file.write(header_bytes)
         if end > data_offset:
@@ -100,7 +100,7 @@ def reserve_hdu(path: str | Path, offset: int, header: fits.Header, nbytes: int)
     return data_offset
 
 
-def shape_and_dtype(
+def resolve_shape_and_dtype(
     header: fits.Header | None,
     shape: tuple[int, ...] | None,
     dtype: DTypeLike | None,
@@ -116,7 +116,7 @@ def shape_and_dtype(
         values = (
             None
             if header is None
-            else direct_values_dtype(header, do_not_scale=False, uint=True)
+            else find_direct_dtype(header, do_not_scale=False, uint=True)
         )
         if values is None:
             msg = "Give a dtype, or a header with a BITPIX (and BZERO) that sets one"
@@ -125,7 +125,7 @@ def shape_and_dtype(
     return tuple(shape), np.dtype(dtype)
 
 
-def new_location(
+def make_location(
     path: str | Path,
     ext: int,
     offset: int,
@@ -133,7 +133,7 @@ def new_location(
     dtype: np.dtype[Any],
 ) -> DataLocation:
     """The location of data written by this module, which are always direct."""
-    stored, _, _ = stored_dtype_for(dtype)
+    stored, _, _ = choose_storage(dtype)
     return DataLocation(
         path=str(path),
         ext=ext,
@@ -175,15 +175,15 @@ def create(
     Raises:
         OSError: Raised if the file exists and `overwrite` is False.
     """
-    file = Path(local_path(str(path)))
+    file = Path(strip_file_scheme(str(path)))
     if file.exists() and not overwrite:
         msg = f"File {str(file)!r} already exists."
         raise OSError(msg)
-    shape, values = shape_and_dtype(header, shape, dtype)
+    shape, values = resolve_shape_and_dtype(header, shape, dtype)
     file.write_bytes(b"")
-    full_header = image_header(header, shape, values, primary=True)
+    full_header = build_image_header(header, shape, values, primary=True)
     offset = reserve_hdu(file, 0, full_header, math.prod(shape) * values.itemsize)
-    return new_location(file, 0, offset, shape, values)
+    return make_location(file, 0, offset, shape, values)
 
 
 def append_image(
@@ -207,14 +207,14 @@ def append_image(
     Raises:
         ValueError: Raised if the file is not a whole number of FITS blocks.
     """
-    file = Path(local_path(str(path)))
+    file = Path(strip_file_scheme(str(path)))
     end = file.stat().st_size
     if end % 2880:
         msg = f"{file} is {end} bytes, not a whole number of 2880-byte FITS blocks"
         raise ValueError(msg)
     with fits.open(file, memmap=False, lazy_load_hdus=False) as hdul:
         ext = len(hdul)
-    shape, values = shape_and_dtype(header, shape, dtype)
-    full_header = image_header(header, shape, values, primary=False)
+    shape, values = resolve_shape_and_dtype(header, shape, dtype)
+    full_header = build_image_header(header, shape, values, primary=False)
     offset = reserve_hdu(file, end, full_header, math.prod(shape) * values.itemsize)
-    return new_location(file, ext, offset, shape, values)
+    return make_location(file, ext, offset, shape, values)

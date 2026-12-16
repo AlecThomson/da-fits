@@ -9,7 +9,13 @@ import numpy as np
 from astropy.io import fits
 from numpy.typing import ArrayLike, NDArray
 
-from dafits.core.files import default_max_gap, open_file, read_into, write_all
+from dafits.core.files import (
+    PositionalFile,
+    choose_max_gap,
+    open_file,
+    read_into,
+    write_all,
+)
 from dafits.core.location import DataLocation
 
 Index = Any
@@ -48,7 +54,7 @@ class Runs(NamedTuple):
     """Bytes in every run"""
 
 
-def box_of(index: Index, shape: tuple[int, ...]) -> Box:
+def find_box(index: Index, shape: tuple[int, ...]) -> Box:
     """The box of an array of `shape` that a basic index touches.
 
     Raises:
@@ -175,7 +181,7 @@ def decode_in_place(stored: NDArray[Any], location: DataLocation) -> NDArray[Any
     return stored.view(location.dtype)
 
 
-def encode(values: NDArray[Any], location: DataLocation) -> NDArray[Any]:
+def encode_values(values: NDArray[Any], location: DataLocation) -> NDArray[Any]:
     """Big-endian stored bytes for some values, as a new array."""
     stored = np.dtype(location.stored)
     flip = location.sign_flip
@@ -227,14 +233,14 @@ def read_region(
     """
     if not location.direct:
         return read_with_astropy(location, index)
-    box = box_of(index, location.shape)
+    box = find_box(index, location.shape)
     stored = np.dtype(location.stored)
     out = np.empty(box.shape, dtype=stored)
     if out.size:
         runs = plan_runs(location.shape, box, stored.itemsize, location.offset)
         out_bytes = out.reshape(-1).view(np.uint8)
         span_limit = max(max_span, runs.nbytes)
-        gap = default_max_gap(location.path) if max_gap is None else max_gap
+        gap = choose_max_gap(location.path) if max_gap is None else max_gap
         with open_file(location.path, "rb", dict(location.storage_options)) as file:
             for first, stop in merge_runs(runs, gap, span_limit):
                 read_span(file, runs, first, stop, out_bytes)
@@ -242,7 +248,11 @@ def read_region(
 
 
 def read_span(
-    file: Any, runs: Runs, first: int, stop: int, out_bytes: NDArray[np.uint8]
+    file: PositionalFile,
+    runs: Runs,
+    first: int,
+    stop: int,
+    out_bytes: NDArray[np.uint8],
 ) -> None:
     """Read runs `first` to `stop` into their place in a flat byte view of the result."""
     nbytes = runs.nbytes
@@ -302,7 +312,7 @@ def write_region(
             "cannot be written in place"
         )
         raise ValueError(msg)
-    box = box_of(index, location.shape)
+    box = find_box(index, location.shape)
     if not box.is_simple:
         msg = f"Regions are written with ints and step-1 slices only, not {index!r}"
         raise ValueError(msg)
@@ -323,7 +333,7 @@ def write_region(
     with open_file(location.path, "r+b") as file:
         for begin in range(0, flat.size, slab):
             end = min(begin + slab, flat.size)
-            data = memoryview(encode(flat[begin:end], location).view(np.uint8))
+            data = memoryview(encode_values(flat[begin:end], location).view(np.uint8))
             for run in range(begin // per_run, (end - 1) // per_run + 1):
                 low = max(begin, run * per_run)
                 high = min(end, (run + 1) * per_run)

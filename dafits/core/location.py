@@ -11,7 +11,7 @@ from typing import Any, NamedTuple
 import numpy as np
 from astropy.io import fits
 
-from dafits.core.files import file_size, is_remote
+from dafits.core.files import is_remote, measure_file_size
 
 
 class DataLocation(NamedTuple):
@@ -68,28 +68,28 @@ class DataLocation(NamedTuple):
         return 1 << (8 * values.itemsize - 1)
 
 
-def bitpix_dtype(bitpix: int) -> str | None:
+def lookup_bitpix_dtype(bitpix: int) -> str | None:
     """The big-endian on-disk dtype of a BITPIX, or None if it is not one FITS defines."""
     return {8: "|u1", 16: ">i2", 32: ">i4", 64: ">i8", -32: ">f4", -64: ">f8"}.get(
         bitpix
     )
 
 
-def unsigned_bzero(bitpix: int) -> int | None:
+def lookup_unsigned_bzero(bitpix: int) -> int | None:
     """BZERO that marks unsigned values stored as signed ones, for an integer BITPIX.
 
     BITPIX 8 is unsigned already, and the offset for it (-128) marks signed
-    bytes instead: see `int8_bzero`.
+    bytes instead: see `lookup_int8_bzero`.
     """
     return 1 << (bitpix - 1) if bitpix in (16, 32, 64) else None
 
 
-def int8_bzero() -> int:
+def lookup_int8_bzero() -> int:
     """BZERO that marks signed bytes stored as BITPIX 8, which is unsigned."""
     return -128
 
 
-def stored_dtype_for(dtype: np.dtype[Any]) -> tuple[str, int, int]:
+def choose_storage(dtype: np.dtype[Any]) -> tuple[str, int, int]:
     """The BITPIX, on-disk dtype and BZERO that hold values of a dtype.
 
     Raises:
@@ -103,7 +103,7 @@ def stored_dtype_for(dtype: np.dtype[Any]) -> tuple[str, int, int]:
         case "u", 8:
             return "|u1", 8, 0
         case "i", 8:
-            return "|u1", 8, int8_bzero()
+            return "|u1", 8, lookup_int8_bzero()
         case "i", 16 | 32 | 64:
             return f">i{dtype.itemsize}", bits, 0
         case "u", 16 | 32 | 64:
@@ -112,12 +112,12 @@ def stored_dtype_for(dtype: np.dtype[Any]) -> tuple[str, int, int]:
     raise TypeError(msg)
 
 
-def direct_values_dtype(
+def find_direct_dtype(
     header: fits.Header, *, do_not_scale: bool, uint: bool
 ) -> str | None:
     """The values dtype if the bytes decode without astropy, else None."""
     bitpix = int(header["BITPIX"])
-    stored = bitpix_dtype(bitpix)
+    stored = lookup_bitpix_dtype(bitpix)
     if stored is None:
         return None
     native = np.dtype(stored).newbyteorder("=").str
@@ -128,14 +128,14 @@ def direct_values_dtype(
         return None
     if bzero == 0:
         return native
-    if uint and bzero == unsigned_bzero(bitpix):
+    if uint and bzero == lookup_unsigned_bzero(bitpix):
         return np.dtype(f"u{bitpix // 8}").str
-    if bitpix == 8 and bzero == int8_bzero():
+    if bitpix == 8 and bzero == lookup_int8_bzero():
         return np.dtype("i1").str
     return None
 
 
-def frozen_items(mapping: Mapping[str, Any] | None) -> tuple[tuple[str, Any], ...]:
+def freeze_mapping(mapping: Mapping[str, Any] | None) -> tuple[tuple[str, Any], ...]:
     """A mapping as sorted (key, value) pairs, hashable and stable to tokenize."""
     return tuple(sorted((mapping or {}).items()))
 
@@ -155,7 +155,7 @@ class HDUFacts(NamedTuple):
     """Byte at which the data start, or -1 when they are read through astropy"""
 
 
-def hdu_facts(
+def inspect_hdu(
     hdul: fits.HDUList,
     ext: int | str | tuple[str, int],
     *,
@@ -179,9 +179,9 @@ def hdu_facts(
         raise ValueError(msg)
     values = None
     if not isinstance(hdu, fits.CompImageHDU):
-        values = direct_values_dtype(hdu.header, do_not_scale=do_not_scale, uint=uint)
+        values = find_direct_dtype(hdu.header, do_not_scale=do_not_scale, uint=uint)
     if values is not None:
-        stored = str(bitpix_dtype(int(hdu.header["BITPIX"])))
+        stored = str(lookup_bitpix_dtype(int(hdu.header["BITPIX"])))
         offset = int(hdul.fileinfo(index)["datLoc"])
         return HDUFacts(index, shape, np.dtype(values).str, stored, offset)
     # A one-value read is the only public way to learn the dtype astropy scales
@@ -235,7 +235,7 @@ def locate(
         # as it reads later headers, so the filter covers both.
         warnings.filterwarnings("ignore", "File may have been truncated")
         with fits.open(path, memmap=False, lazy_load_hdus=True, **open_kwargs) as hdul:
-            facts = hdu_facts(
+            facts = inspect_hdu(
                 hdul, ext, do_not_scale=do_not_scale_image_data, uint=uint
             )
 
@@ -247,11 +247,11 @@ def locate(
         dtype=facts.dtype,
         stored=facts.stored,
         direct=facts.offset >= 0,
-        open_kwargs=frozen_items(open_kwargs),
-        storage_options=frozen_items(storage_options),
+        open_kwargs=freeze_mapping(open_kwargs),
+        storage_options=freeze_mapping(storage_options),
     )
     if location.direct:
-        available = file_size(path, storage_options)
+        available = measure_file_size(path, storage_options)
         if available < location.offset + location.nbytes:
             msg = (
                 f"{path} ends at byte {available}, before the data of HDU {facts.ext} "

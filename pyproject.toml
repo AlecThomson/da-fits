@@ -59,6 +59,7 @@ dev = [
   "pytest-xdist",
   "ruff",
   "mypy",
+  "ty",
   "prek",
 ]
 
@@ -103,7 +104,8 @@ report.exclude_also = [
 
 [tool.mypy]
 files = ["dafits", "tests"]
-python_version = "3.11"
+# No python_version: numpy>=2.5 stubs use PEP 695 `type` statements, which
+# mypy refuses to parse for 3.11. ty checks against the 3.11 floor instead.
 warn_unused_configs = true
 strict = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
@@ -132,6 +134,12 @@ follow_imports = "skip"
 module = ["dafits.read", "dafits.write", "dafits.zarr", "tests.*"]
 disallow_untyped_calls = false
 warn_return_any = false
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.src]
+include = ["dafits", "tests"]
 
 [tool.ruff]
 src = ["dafits", "tests"]

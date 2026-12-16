@@ -1,64 +1,62 @@
+# Run with prek (a fast, drop-in pre-commit reimplementation):
+#   uv run prek install
+#   uv run prek run --hook-stage manual --all-files
+# `uv sync --extra dev` installs prek, mypy and ty into the project venv.
+
 ci:
   autoupdate_commit_msg: "chore: update pre-commit hooks"
   autofix_commit_msg: "style: pre-commit fixes"
+  # mypy and ty need the project venv (numpy, astropy, dask), which
+  # pre-commit.ci does not build. The CI lint job runs them.
+  skip: [mypy, ty]
 
 repos:
-  - repo: https://github.com/adamchainz/blacken-docs
-    rev: "1.19.1"
-    hooks:
-      - id: blacken-docs
-        additional_dependencies: [black==24.*]
-
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: "v5.0.0"
+    rev: v6.0.0
     hooks:
       - id: check-added-large-files
       - id: check-case-conflict
       - id: check-merge-conflict
       - id: check-symlinks
+      - id: check-toml
       - id: check-yaml
       - id: debug-statements
       - id: end-of-file-fixer
       - id: mixed-line-ending
       - id: name-tests-test
         args: ["--pytest-test-first"]
-      - id: requirements-txt-fixer
+        exclude: ^tests/(conftest\.py|scripts/)
       - id: trailing-whitespace
 
-  - repo: https://github.com/pre-commit/pygrep-hooks
-    rev: "v1.10.0"
-    hooks:
-      - id: rst-backticks
-      - id: rst-directive-colons
-      - id: rst-inline-touching-normal
-
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: "v0.12.5"
+    rev: v0.15.21
     hooks:
-      - id: ruff
-        args: ["--fix", "--show-fixes"]
+      - id: ruff-check
+        args: [--fix]
       - id: ruff-format
 
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: "v1.17.0"
+  # Type checking with mypy and ty, configured in pyproject.toml. Both run from
+  # the project venv, so they see the same dependencies as the tests.
+  - repo: local
     hooks:
       - id: mypy
-        files: dafits|tests
-        args: ["--ignore-missing-imports"]
-        additional_dependencies:
-          - pytest
+        name: mypy
+        entry: uv run mypy
+        language: system
+        types_or: [python, pyi]
+        pass_filenames: false
+      - id: ty
+        name: ty check
+        entry: uv run ty check
+        language: system
+        types_or: [python, pyi]
+        pass_filenames: false
 
   - repo: https://github.com/codespell-project/codespell
     rev: "v2.4.1"
     hooks:
       - id: codespell
-        additional_dependencies:
-          - tomli
-
-  - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: "v0.10.0.1"
-    hooks:
-      - id: shellcheck
+        additional_dependencies: ["tomli"]
 
   - repo: local
     hooks:
@@ -79,4 +77,3 @@ repos:
     hooks:
       - id: check-dependabot
       - id: check-github-workflows
-      - id: check-readthedocs
