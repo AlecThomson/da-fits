@@ -83,6 +83,17 @@ def test_graph_is_one_small_layer(write_fits: Callable[..., Path]) -> None:
     assert len(pickle.dumps(dict(data.__dask_graph__()))) < values.nbytes / 20
 
 
+def test_reads_refuse_a_rewritten_file(write_fits: Callable[..., Path]) -> None:
+    """Offsets found at open are not trusted once the file is rewritten."""
+    path = write_fits(values_of("float32", (4, 8)))
+    data = read_image(path)
+    header = fits.Header()
+    header["HISTORY"] = "a longer header moves the data"
+    write_fits(values_of("float32", (4, 8), seed=5), header=header)
+    with pytest.raises(OSError, match="has changed since it was opened"):
+        data.compute()
+
+
 def test_task_names_follow_the_file(write_fits: Callable[..., Path]) -> None:
     """The same file read twice shares tasks; a rewritten one does not."""
     path = write_fits(values_of("float32", (4, 8)))
@@ -246,6 +257,61 @@ def test_hdulist_with_tables_and_images(tmp_path: Path) -> None:
         np.testing.assert_array_equal(back[0].data, eager)
         np.testing.assert_array_equal(back["CAT"].data["A"], np.arange(5))
         np.testing.assert_array_equal(back["LAZY"].data, lazy.compute())
+
+
+def test_random_groups_round_trip(tmp_path: Path) -> None:
+    """Random-groups (UVFITS) HDUs are written by astropy, as astropy writes them."""
+    visibilities = values_of("float32", (6, 1, 1, 2, 3))
+    groups = fits.GroupData(
+        visibilities,
+        parnames=["UU", "VV"],
+        pardata=[np.arange(6.0), np.arange(6.0) * 2],
+        bitpix=-32,
+    )
+    source = tmp_path / "vis.uvfits"
+    fits.HDUList([fits.GroupsHDU(groups)]).writeto(source)
+    with dafits.open(source) as hdul:
+        hdul.writeto(tmp_path / "copy.uvfits")
+    with fits.open(source) as want, fits.open(tmp_path / "copy.uvfits") as got:
+        assert isinstance(got[0], fits.GroupsHDU)
+        np.testing.assert_array_equal(got[0].data.data, want[0].data.data)
+        np.testing.assert_array_equal(got[0].data.par("VV"), want[0].data.par("VV"))
+
+
+def test_delayed_append_waits_for_compute(tmp_path: Path) -> None:
+    """compute=False leaves the file alone until the write is computed."""
+    path = tmp_path / "grow.fits"
+    fits.writeto(path, np.zeros((2, 2), "float32"))
+    before = path.read_bytes()
+    values = values_of("float32", (4, 5))
+    pending = dafits.append(path, da.from_array(values, chunks=2), compute=False)
+    assert path.read_bytes() == before
+    assert pending is not None
+    pending.compute()
+    np.testing.assert_array_equal(fits.getdata(path, 1), values)
+
+
+def test_delayed_append_refuses_a_changed_file(tmp_path: Path) -> None:
+    """A delayed append does not write over HDUs added since it was planned."""
+    path = tmp_path / "grow.fits"
+    fits.writeto(path, np.zeros((2, 2), "float32"))
+    pending = dafits.append(path, da.zeros((3, 3), chunks=3), compute=False)
+    fits.append(path, np.ones((2, 2), "float32"))
+    assert pending is not None
+    with pytest.raises(RuntimeError, match="no longer ends at byte"):
+        pending.compute()
+    np.testing.assert_array_equal(fits.getdata(path, 1), np.ones((2, 2)))
+
+
+def test_append_sets_extend(tmp_path: Path) -> None:
+    """A primary header saying EXTEND = F says T once extensions follow."""
+    path = tmp_path / "grow.fits"
+    hdu = fits.PrimaryHDU(np.zeros((2, 2), "float32"))
+    hdu.header["EXTEND"] = False
+    hdu.writeto(path)
+    dafits.append(path, da.ones((2, 2), chunks=1))
+    assert fits.getheader(path)["EXTEND"] is True
+    assert len(fits.open(path)) == 2
 
 
 def test_append_extends_in_place(tmp_path: Path) -> None:

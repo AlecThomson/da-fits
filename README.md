@@ -22,6 +22,17 @@ Optional extras: `dafits[zarr]`, `dafits[remote]` (fsspec URLs),
 `dafits[tables]` (binary tables as dask DataFrames), `dafits[xarray]`, or
 `dafits[all]`.
 
+## Upgrading from 2.x
+
+- `writeto(filename, data, header, output_verify, overwrite, ...)` follows
+  astropy, so `overwrite` is no longer the fourth argument: write
+  `overwrite=True`. A `True` there fails, as astropy's `output_verify`.
+- `getdata` chunks with `"auto"` (see `dafits.chunks.choose_chunks`) rather
+  than a plane per chunk. Pass `chunks=` for the old layout.
+- `dafits.io` and `init_fits_image` are gone: use `dafits.writeto`, or
+  `dafits.core.create` to lay out a file and fill it later.
+- Python 3.11 or later is needed.
+
 ## Reading
 
 ```python

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import dask
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -169,6 +170,68 @@ def test_write_table_refuses_missing_integers(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="missing values"):
         tables.write_table(dd.from_pandas(frame, npartitions=1), tmp_path / "m.fits")
     assert not list(tmp_path.iterdir())
+
+
+def changing_frame(first: Any, then: Any) -> Any:
+    """A one-partition DataFrame that gives `first` once, then `then` ever after."""
+    seen: list[int] = []
+
+    def make(_part: int) -> Any:
+        seen.append(1)
+        return first if len(seen) == 1 else then
+
+    return dd.from_map(make, [0], meta=first.iloc[:0])
+
+
+@pytest.mark.parametrize(
+    ("first", "then", "match"),
+    [
+        ({"x": [1.0, 2.0]}, {"x": [1.0, 2.0, 3.0]}, "rows and"),
+        ({"s": ["ab", "c"]}, {"s": ["abcdef", "c"]}, "characters"),
+    ],
+)
+def test_write_table_refuses_a_changed_frame(
+    tmp_path: Path, first: dict[str, Any], then: dict[str, Any], match: str
+) -> None:
+    """A partition that differs from what the first pass measured raises, writing nothing."""
+    frame = changing_frame(pd.DataFrame(first), pd.DataFrame(then))
+    with pytest.raises(ValueError, match=match):
+        tables.write_table(frame, tmp_path / "c.fits")
+    assert not list(tmp_path.iterdir())
+
+
+def test_write_table_refuses_longer_cells(tmp_path: Path) -> None:
+    """A variable-length cell longer than the first pass found raises."""
+    kind = pd.ArrowDtype(pa.list_(pa.float64()))
+    first = pd.DataFrame({"v": pd.Series([[1.0], [2.0, 3.0]], dtype=kind)})
+    then = pd.DataFrame({"v": pd.Series([[1.0, 2.0, 3.0], []], dtype=kind)})
+    with pytest.raises(ValueError, match="elements in a cell"):
+        tables.write_table(changing_frame(first, then), tmp_path / "v.fits")
+
+
+def test_write_table_strings(tmp_path: Path) -> None:
+    """str and bytes are written as text, missing as empty; other objects raise."""
+    frame = pd.DataFrame({"s": pd.Series(["ab", b"cd", None], dtype=object)})
+    path = tmp_path / "s.fits"
+    tables.write_table(dd.from_pandas(frame, npartitions=1), path)
+    assert list(fits.getdata(path, 1)["s"]) == ["ab", "cd", ""]
+    lists = pd.DataFrame({"s": pd.Series([[1, 2], "x"], dtype=object)})
+    # dask would otherwise turn the objects into strings before dafits sees them
+    with (
+        dask.config.set({"dataframe.convert-string": False}),
+        pytest.raises(TypeError, match="holds list"),
+    ):
+        tables.write_table(dd.from_pandas(lists, npartitions=1), tmp_path / "l.fits")
+
+
+def test_write_table_appends_only_to_fits(tmp_path: Path) -> None:
+    """Appending checks the file is FITS, as dafits.append does."""
+    path = tmp_path / "notes.txt"
+    path.write_text("not FITS")
+    frame = dd.from_pandas(pd.DataFrame({"x": [1.0]}), npartitions=1)
+    with pytest.raises(ValueError, match="2880-byte"):
+        tables.write_table(frame, path, append=True)
+    assert path.read_text() == "not FITS"
 
 
 def test_empty_table(tmp_path: Path) -> None:

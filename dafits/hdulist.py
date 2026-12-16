@@ -18,7 +18,7 @@ import re
 import shutil
 import uuid
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import IO, NamedTuple, TypeAlias, cast
 
@@ -35,6 +35,7 @@ from dafits.core import (
     DataLocation,
     FitsTarget,
     ImageHDUType,
+    _check_appendable,
     _is_remote,
     _make_location,
     _pad_to_blocks,
@@ -594,7 +595,9 @@ def _plan_hdus(
         plan: _ImagePlan | _CompressedPlan | _SerializedPlan
         if isinstance(hdu, fits.CompImageHDU) and isinstance(hdu.data, da.Array):
             plan, runs = _plan_compressed_hdu(hdu, spill_dir, index)
-        elif isinstance(hdu, ImageHDUType) and not isinstance(hdu, fits.CompImageHDU):
+        elif isinstance(hdu, ImageHDUType) and not isinstance(
+            hdu, (fits.CompImageHDU, fits.GroupsHDU)
+        ):
             plan = _plan_image(hdu, primary)
             if isinstance(hdu.data, da.Array) and math.prod(
                 _check_known_shape(hdu.data).shape
@@ -616,12 +619,12 @@ def _write_bytes_at(path: Path, offset: int, data: bytes) -> int:
 
 
 def _write_compressed_at(
-    path: Path, offset: int, template: _TableTemplate, runs: NDArray[np.object_]
+    path: Path, offset: int, template: _TableTemplate, runs: Sequence[_TileRun]
 ) -> int:
     """Write a compressed image at an offset of a file, returning the offset after it."""
     with path.open("r+b") as file:
         file.seek(offset)
-        return offset + _write_compressed_hdu(file, template, list(runs.ravel()))
+        return offset + _write_compressed_hdu(file, template, list(runs))
 
 
 def _lay_out_image(
@@ -643,26 +646,32 @@ def _lay_out_image(
 
 
 def _lay_out_hdus(
+    *runs: NDArray[np.object_],
     path: Path,
     offset: int,
     first_ext: int,
     plans: Sequence[_ImagePlan | _CompressedPlan | _SerializedPlan],
-    runs: Sequence[NDArray[np.object_] | None],
 ) -> list[DataLocation | None]:
     """Write HDUs one after another from `offset`, leaving room for dask data.
 
-    Returns where each image's data go, None for other HDUs.
+    `runs` holds, for each compressed plan in order, the _TileRun of each of
+    its blocks. The file must end at `offset`, as it did when the write was
+    planned. Returns where each image's data go, None for other HDUs.
     """
+    path.touch()
+    if path.stat().st_size != offset:
+        msg = f"{path} no longer ends at byte {offset}, where its new HDUs go"
+        raise RuntimeError(msg)
+    pending = iter(runs)
     locations: list[DataLocation | None] = []
-    for index, (plan, hdu_runs) in enumerate(zip(plans, runs, strict=True)):
+    for index, plan in enumerate(plans):
         location = None
         match plan:
             case _SerializedPlan(data):
                 offset = _write_bytes_at(path, offset, data)
             case _CompressedPlan(template):
-                offset = _write_compressed_at(
-                    path, offset, template, np.asarray(hdu_runs)
-                )
+                tile_runs = list(next(pending).ravel())
+                offset = _write_compressed_at(path, offset, template, tile_runs)
             case _ImagePlan():
                 location, offset = _lay_out_image(path, offset, first_ext + index, plan)
         locations.append(location)
@@ -678,8 +687,70 @@ def _pick_target(locations: Sequence[DataLocation | None], index: int) -> FitsTa
     return FitsTarget(location)
 
 
-def _finish_stores(_stored: object) -> None:
-    """Stand for a set of stores as one task, once they are all done."""
+def _gather(
+    func: Callable[..., object],
+    arrays: Sequence[da.Array],
+    name: str | None = None,
+    **kwargs: object,
+) -> da.Array:
+    """A 0-d object array of one task calling `func` with each array whole.
+
+    The arrays stay in one array graph and are optimized with it. Handing
+    them to a `Delayed` instead would optimize them on their own, renaming
+    their tasks, so work they share with the rest would be done twice.
+    """
+    pairs: list[object] = []
+    start = 0
+    for array in arrays:
+        pairs += [array, tuple(range(start, start + array.ndim))]
+        start += array.ndim
+    return da.blockwise(
+        func,
+        (),
+        *pairs,
+        concatenate=True,
+        name=name,
+        dtype=object,
+        meta=np.empty((), dtype=object),
+        **kwargs,
+    )
+
+
+def _store_block(
+    block: NDArray[np.generic],
+    target: object,
+    block_info: Mapping[object, Mapping[str, object]] | None = None,
+) -> NDArray[np.bool_]:
+    """Write one block into its region of a target, as a map_blocks task."""
+    if block_info is None:
+        msg = "_store_block needs the block_info map_blocks passes"
+        raise ValueError(msg)
+    bounds = cast("list[tuple[int, int]]", block_info[0]["array-location"])
+    region = tuple(slice(start, stop) for start, stop in bounds)
+    # FitsTarget and zarr arrays both take numpy-style assignment
+    cast("NDArray[np.generic]", target)[region] = block
+    return np.ones((1,) * block.ndim, dtype=bool)
+
+
+def _write_blocks(source: da.Array, target: object) -> da.Array:
+    """An array whose tasks each write a block of `source` into `target`.
+
+    `target` may be a 0-d dask array holding it, decided in the same graph.
+    """
+    return da.map_blocks(
+        _store_block,
+        source,
+        target,
+        chunks=(1,) * source.ndim,
+        dtype=bool,
+        meta=np.empty((0,) * source.ndim, dtype=bool),
+    )
+
+
+def _finish(*_done: object, spill_dir: str | None = None) -> None:
+    """Stand for a set of writes as one task, removing any spill directory."""
+    if spill_dir is not None:
+        shutil.rmtree(spill_dir, ignore_errors=True)
 
 
 def _store_blocks(
@@ -689,57 +760,54 @@ def _store_blocks(
 
     Each target takes `target[region] = block` from many tasks at once, so it
     must be safe to write to in parallel. Returns None once written, or a
-    single `Delayed` for the stores when `compute` is False.
+    single `Delayed` for the stores when `compute` is False. Unlike
+    `dask.array.store`, the sources are not optimized apart from the rest.
     """
     if not sources:
         return None
-    # dask types targets as arrays but takes anything with __setitem__, and
-    # names two array classes da.Array, of which store's hints accept one
-    stored = da.store(
-        cast("list[da.core.Array]", list(sources)),
-        cast("list[NDArray[np.generic]]", list(targets)),
-        lock=False,
-        compute=False,
-    )
+    written = [
+        _write_blocks(source, target)
+        for source, target in zip(sources, targets, strict=True)
+    ]
+    done = _gather(_finish, written)
     if compute:
-        compute_all(stored)
+        compute_all(done)
         return None
-    return delayed(_finish_stores, pure=False)(stored)
-
-
-def _finish_writes(_written: object, spill_dir: str) -> None:
-    """Remove the spill directory once every write is done."""
-    shutil.rmtree(spill_dir, ignore_errors=True)
+    # One array, converted whole, so nothing is optimized apart
+    return delayed(done)
 
 
 def _write_planned_now(
-    path: Path, offset: int, first_ext: int, planned: _HDUPlans, compute: bool
-) -> Delayed | None:
-    """Compress any compressed images now, lay out the file, then store dask data."""
-    runs = (
-        list(compute_all(*planned.runs))
-        if planned.compressing
-        else [None] * len(planned.plans)
+    path: Path, offset: int, first_ext: int, planned: _HDUPlans
+) -> None:
+    """Lay out the file now, then store dask data in one computation."""
+    locations = _lay_out_hdus(
+        path=path, offset=offset, first_ext=first_ext, plans=planned.plans
     )
-    locations = _lay_out_hdus(path, offset, first_ext, planned.plans, runs)
     targets = [_pick_target(locations, index) for index, _ in planned.images]
     sources = [array for _, array in planned.images]
-    return _store_blocks(sources, targets, compute)
+    _store_blocks(sources, targets, compute=True)
 
 
 def _write_planned_later(
     path: Path, offset: int, first_ext: int, planned: _HDUPlans, spill_dir: Path
 ) -> Delayed:
     """A `Delayed` that compresses, lays out the file, then stores dask data."""
-    layout = delayed(_lay_out_hdus, pure=False)(
-        path, offset, first_ext, planned.plans, planned.runs
+    compressed = [runs for runs in planned.runs if runs is not None]
+    layout = _gather(
+        _lay_out_hdus,
+        compressed,
+        name=f"lay-out-fits-{uuid.uuid4().hex}",
+        path=path,
+        offset=offset,
+        first_ext=first_ext,
+        plans=planned.plans,
     )
-    targets = [
-        delayed(_pick_target, pure=False)(layout, index) for index, _ in planned.images
+    written = [
+        _write_blocks(array, _gather(_pick_target, [layout], index=index))
+        for index, array in planned.images
     ]
-    sources = [array for _, array in planned.images]
-    stored = _store_blocks(sources, targets, compute=False)
-    return delayed(_finish_writes, pure=False)([layout, stored], str(spill_dir))
+    return delayed(_gather(_finish, [layout, *written], spill_dir=str(spill_dir)))
 
 
 def _write_hdus(
@@ -752,18 +820,23 @@ def _write_hdus(
 ) -> Delayed | None:
     """Write HDUs one after another from `offset`, dask data in parallel.
 
-    Compressed dask images are compressed first, block by block, to spill
-    files beside `path`. The file is then laid out, which needs their sizes,
-    and uncompressed dask data are stored into their places. Without
-    compressed dask images, the headers are written now even if `compute` is
-    False.
+    Compressed dask images are compressed block by block to spill files
+    beside `path`. One task then lays out the file, which needs their sizes,
+    copying their tiles into place, and uncompressed dask data are stored
+    into their places. It is all one computation, so work the HDUs share is
+    done once. With `compute` False, nothing is written until it runs.
     """
     spill_dir = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tiles")
     try:
         planned = _plan_hdus(hdus, first_ext, output_verify, spill_dir)
-        if compute or not planned.compressing:
-            return _write_planned_now(path, offset, first_ext, planned, compute)
-        return _write_planned_later(path, offset, first_ext, planned, spill_dir)
+        if compute and not planned.compressing:
+            _write_planned_now(path, offset, first_ext, planned)
+            return None
+        written = _write_planned_later(path, offset, first_ext, planned, spill_dir)
+        if not compute:
+            return written
+        compute_all(written)
+        return None
     except BaseException:
         shutil.rmtree(spill_dir, ignore_errors=True)
         raise
@@ -795,9 +868,8 @@ def _write_new_file(
     """Write HDUs to a new file, safely under dask's distributed scheduler.
 
     The file is written beside its final name and renamed into place once
-    every block is written, so a failed write leaves no partial file behind.
-    Every task writes its own block where it belongs in the file, so the data
-    never pass through this process.
+    every block is written. Every task writes its own block where it belongs
+    in the file, so uncompressed data never pass through this process.
     """
     final = _local_path(path)
     if final.exists() and not overwrite:
@@ -809,7 +881,6 @@ def _write_new_file(
     checked = fits.HDUList(list(hdus))
     checked.verify(option=output_verify)
     partial = final.with_name(f".{final.name}.{uuid.uuid4().hex[:8]}.partial")
-    partial.write_bytes(b"")
     try:
         stored = _write_hdus(partial, list(checked), 0, 0, output_verify, compute)
     except BaseException:
@@ -829,15 +900,11 @@ def _append_to_file(
 ) -> Delayed | None:
     """Append HDUs as extensions to the end of an existing FITS file, in place.
 
-    If writing fails, the file is cut back to its old length.
+    If writing fails while `compute` is True, the file is cut back to its old
+    length.
     """
     target = _local_path(path)
-    end = target.stat().st_size
-    if end % 2880:
-        msg = f"{target} is {end} bytes, not a whole number of 2880-byte FITS blocks"
-        raise ValueError(msg)
-    with fits.open(target, memmap=False, lazy_load_hdus=False) as hdul:
-        existing = len(hdul)
+    end, existing = _check_appendable(target)
     try:
         return _write_hdus(target, list(hdus), end, existing, output_verify, compute)
     except BaseException:
@@ -867,7 +934,13 @@ class HDUList(fits.HDUList):  # type: ignore[misc]
         """Write the HDUs to a file, as `astropy.io.fits.HDUList.writeto` does.
 
         The file is written beside its final name and renamed into place once
-        every block is written, so a failed write leaves no partial file.
+        every block is written. A compressed dask image is compressed block
+        by block into spill files beside it, which one task then copies into
+        place.
+
+        Unlike astropy, image data are written as they are: scaled integers
+        that `dafits.open` read as floats are written as floats, BITPIX -32
+        or -64, not as the integers and BSCALE they were stored as.
 
         Args:
             fileobj (str | os.PathLike[str] | IO[bytes]): Path to write. File
@@ -878,10 +951,11 @@ class HDUList(fits.HDUList):  # type: ignore[misc]
                 False.
             checksum (bool, optional): Not supported yet with a path. Defaults
                 to False.
-            compute (bool, optional): Write now. If False, the headers are
-                written now (unless an HDU is a compressed dask image) and a
-                `Delayed` that writes the data and renames the file is
-                returned. Defaults to True.
+            compute (bool, optional): Write now, removing what was written
+                if it fails. If False, nothing is written until the returned
+                `Delayed` is computed, and if that fails, the partial file
+                and spill directory beside the final name are left as they
+                are. Defaults to True.
 
         Returns:
             Delayed | None: The delayed write when `compute` is False.

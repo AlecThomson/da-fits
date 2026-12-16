@@ -117,10 +117,11 @@ def _write_all(file: io.RawIOBase, data: memoryview, offset: int) -> None:
 def _fingerprint_file(
     path: str, storage_options: Mapping[str, object] | None = None
 ) -> tuple[int | str, ...]:
-    """What identifies a file's current contents, to name the tasks that read it.
+    """What identifies a file's current contents.
 
-    A rewritten file gets new task names, so a graph never reuses blocks of the
-    old one.
+    Read tasks are named from it, so a rewritten file gets new task names and
+    a graph never reuses blocks of the old one, and each read checks it, so a
+    file rewritten after it was opened is not read at stale offsets.
     """
     if not _is_remote(path):
         stat = Path(_strip_file_scheme(path)).stat()
@@ -360,15 +361,18 @@ def locate_in_hdulist(
     path = str(path)
     hdu = hdul[ext]
     index = hdul.index_of(hdu)
-    if not isinstance(hdu, ImageHDUType):
+    if not isinstance(hdu, ImageHDUType) or isinstance(hdu, fits.GroupsHDU):
         msg = f"HDU {ext} is a {type(hdu).__name__}, not an image"
         raise TypeError(msg)
     shape = tuple(hdu.shape)
     if not shape or 0 in shape:
         msg = f"HDU {ext} holds no image data"
         raise ValueError(msg)
+    # Offsets in a gzip, bzip2 or zip file are into its decompressed stream,
+    # so such files and tile-compressed images are read through astropy
     direct = None
-    if not isinstance(hdu, fits.CompImageHDU):
+    whole_file_compressed = getattr(hdul._file, "compression", None) is not None
+    if not (whole_file_compressed or isinstance(hdu, fits.CompImageHDU)):
         direct = _direct_dtype(hdu.header, do_not_scale_image_data, uint)
     dtype = direct or _read_dtype_through_astropy(hdu)
     open_kwargs = _astropy_open_kwargs(
@@ -433,6 +437,22 @@ def locate(
             return locate_in_hdulist(
                 hdul, path, ext, do_not_scale_image_data, uint, storage_options
             )
+
+
+def _check_appendable(path: Path) -> tuple[int, int]:
+    """Check a file can take appended HDUs, giving its size and its HDU count.
+
+    It must be FITS, a whole number of 2880-byte blocks long. A primary
+    header with EXTEND = F is set to T, as it must be once extensions follow.
+    """
+    end = path.stat().st_size
+    if end % 2880:
+        msg = f"{path} is {end} bytes, not a whole number of 2880-byte FITS blocks"
+        raise ValueError(msg)
+    with fits.open(path, mode="update", memmap=False, lazy_load_hdus=False) as hdul:
+        if hdul[0].header.get("EXTEND", True) is False:
+            hdul[0].header["EXTEND"] = True
+        return end, len(hdul)
 
 
 def _pad_to_blocks(nbytes: int) -> int:
@@ -874,6 +894,41 @@ def _read_box(
             _read_span(file, runs, first, stop, out_bytes)
 
 
+def _find_wide_step(
+    location: DataLocation, items: tuple[IndexItem, ...], max_gap: int
+) -> int | None:
+    """The first axis whose step skips more than `max_gap` bytes between values."""
+    itemsize = np.dtype(location.stored).itemsize
+    for axis, item in enumerate(items):
+        step = abs(item.step or 1) if isinstance(item, slice) else 1
+        skipped = (step - 1) * math.prod(location.shape[axis + 1 :]) * itemsize
+        if skipped > max_gap:
+            return axis
+    return None
+
+
+def _read_step_by_step(
+    location: DataLocation,
+    items: tuple[IndexItem, ...],
+    axis: int,
+    max_gap: int,
+    max_span: int,
+) -> NDArray[np.generic]:
+    """Read a region one value of a stepped axis at a time, and stack them."""
+    item = items[axis]
+    if not isinstance(item, slice):
+        msg = f"Axis {axis} is not stepped: {item!r}"
+        raise TypeError(msg)
+    planes = [
+        read_region(
+            location, (*items[:axis], at, *items[axis + 1 :]), max_gap, max_span
+        )
+        for at in range(*item.indices(location.shape[axis]))
+    ]
+    # Ints drop axes, so the stepped axis lands after the slices before it
+    return np.stack(planes, axis=sum(isinstance(i, slice) for i in items[:axis]))
+
+
 def read_region(
     location: DataLocation,
     index: Index = Ellipsis,
@@ -882,9 +937,11 @@ def read_region(
 ) -> NDArray[np.generic]:
     """Read a region of an image's data into memory.
 
-    Only the bytes of the region are read, in as few reads as the gaps between
-    them allow. Data that are scaled or compressed are read through astropy
-    instead, which reads only the tiles the region needs.
+    The region is read in as few reads as the gaps between its bytes allow:
+    gaps up to `max_gap` are read through and dropped. A step that skips more
+    than `max_gap` between the values it keeps reads them one at a time
+    instead. Data that are scaled or tile-compressed, or in a gzip, bzip2 or
+    zip file, are read through astropy instead.
 
     Args:
         location (DataLocation): Where the data lie, from `locate`.
@@ -904,12 +961,18 @@ def read_region(
     """
     if not location.direct:
         return _read_through_astropy(location, index)
-    box = _find_box(index, location.shape)
+    items = _expand_ellipsis(index, location.ndim)
+    box = _find_box(items, location.shape)
+    gap = _choose_max_gap(location.path) if max_gap is None else max_gap
+    axis = _find_wide_step(location, items, gap)
+    if axis is not None and box.result_shape and 0 not in box.result_shape:
+        return _read_step_by_step(location, items, axis, gap, max_span)
     out = np.empty(box.shape, dtype=location.stored)
     if out.size:
-        gap = _choose_max_gap(location.path) if max_gap is None else max_gap
         _read_box(location, box, out, gap, max_span)
-    return _decode_in_place(out, location)[box.view]
+    region = _decode_in_place(out, location)[box.view]
+    # A stepped view would keep the whole box alive
+    return region if box.is_simple else region.copy()
 
 
 def _check_writable(location: DataLocation, box: _Box, index: Index) -> None:

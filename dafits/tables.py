@@ -8,8 +8,10 @@ variable-length columns Arrow lists.
 
 Writing takes two passes over the DataFrame: one to count rows and measure
 strings and variable-length cells, then one to write each partition's rows
-and heap where the first pass placed them. Persist the DataFrame first if
-it is costly to compute.
+and heap where the first pass placed them. Both passes must see the same
+partitions, so persist a DataFrame that would come out differently a second
+time (random values, `sample`, a source still being written), or one that is
+costly to compute. A partition that has changed raises rather than writes.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from dafits.chunks import _read_chunk_target
 from dafits.core import (
     Ext,
     FrozenOptions,
+    _check_appendable,
     _is_remote,
     _is_structural,
     _open_file,
@@ -301,7 +304,7 @@ class _ColumnLayout(NamedTuple):
     stored: str
     """Big-endian numpy dtype of one stored element"""
     repeat: int
-    """Elements per row, 0 for variable-length"""
+    """Elements per row: the most in any row for variable-length, characters for strings"""
     tzero: int | None
     """TZERO of an offset integer, else None"""
     kind: str
@@ -334,6 +337,10 @@ class _TablePlan(NamedTuple):
     """Byte offset of the heap"""
     heap_starts: tuple[int, ...]
     """Where each partition's cells start in the heap"""
+    nrows: tuple[int, ...]
+    """Rows the first pass found in each partition"""
+    heap_bytes: tuple[int, ...]
+    """Heap bytes the first pass found in each partition"""
 
 
 def _choose_element_format(
@@ -372,7 +379,9 @@ def _plan_column(
         element = np.dtype(arrow.value_type.to_pandas_dtype())
         code, tzero, stored = _choose_element_format(element)
         longest = max((part.longest[name] for part in stats), default=0)
-        return _ColumnLayout(name, f"1Q{code}({longest})", stored, 0, tzero, "varlist")
+        return _ColumnLayout(
+            name, f"1Q{code}({longest})", stored, longest, tzero, "varlist"
+        )
     if pd.api.types.is_string_dtype(dtype):
         width = max(1, max((part.widths[name] for part in stats), default=1))
         return _ColumnLayout(name, f"{width}A", f"S{width}", width, None, "string")
@@ -398,9 +407,22 @@ def _measure_cells(series: pd.Series) -> NDArray[np.int64]:
     return np.asarray(lengths.to_numpy(zero_copy_only=False), dtype=np.int64)
 
 
+def _encode_string(value: object, column: str) -> bytes:
+    """Encode one cell of a string column as ASCII, a missing value as empty."""
+    if isinstance(value, str):
+        return value.encode("ascii")
+    if isinstance(value, bytes):
+        value.decode("ascii")
+        return value
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return b""
+    msg = f"Column {column!r} holds {type(value).__name__}, not str or bytes"
+    raise TypeError(msg)
+
+
 def _encode_strings(series: pd.Series) -> list[bytes]:
     """Encode a string column as ASCII, a missing value as empty."""
-    return [str(value).encode("ascii") for value in series.fillna("").tolist()]
+    return [_encode_string(value, str(series.name)) for value in series.tolist()]
 
 
 def _measure_partition(frame: pd.DataFrame) -> _PartitionStats:
@@ -449,6 +471,16 @@ def _row_field(layout: _ColumnLayout) -> tuple[str, str, tuple[int, ...]]:
             return layout.name, layout.stored, ()
 
 
+def _check_fits(layout: _ColumnLayout, found: int, what: str) -> None:
+    """Raise if a partition holds more than the first pass planned room for."""
+    if found > layout.repeat:
+        msg = (
+            f"Column {layout.name!r} now has {found} {what}, but the first pass "
+            f"found at most {layout.repeat}: the DataFrame changed between passes"
+        )
+        raise ValueError(msg)
+
+
 def _encode_column(
     series: pd.Series, layout: _ColumnLayout, heap_at: int
 ) -> tuple[NDArray[np.generic], bytes]:
@@ -460,12 +492,15 @@ def _encode_column(
     """
     match layout.kind:
         case "string":
-            return np.array(_encode_strings(series), dtype=layout.stored), b""
+            encoded = _encode_strings(series)
+            _check_fits(layout, max(map(len, encoded), default=0), "characters")
+            return np.array(encoded, dtype=layout.stored), b""
         case "list":
             values = _read_arrow(series).flatten().to_numpy(zero_copy_only=False)
             return _encode_values(values, layout).reshape(len(series), -1), b""
         case "varlist":
             lengths = _measure_cells(series)
+            _check_fits(layout, int(np.max(lengths, initial=0)), "elements in a cell")
             values = _read_arrow(series).flatten().to_numpy(zero_copy_only=False)
             starts = np.cumsum(lengths) - lengths
             offsets = heap_at + starts * np.dtype(layout.stored).itemsize
@@ -599,6 +634,15 @@ def _write_partition(
     """Write a partition's rows and heap where the plan puts them, as a task."""
     number = _partition_number(partition_info)
     rows, heap = _encode_partition(frame, plan.layouts, plan.heap_starts[number])
+    found = (len(frame), len(heap))
+    planned = (plan.nrows[number], plan.heap_bytes[number])
+    if found != planned:
+        msg = (
+            f"Partition {number} has {found[0]} rows and {found[1]} heap bytes, "
+            f"but the first pass found {planned[0]} and {planned[1]}: the "
+            "DataFrame changed between passes. Persist it first."
+        )
+        raise ValueError(msg)
     with _open_file(plan.path, "r+b", None) as file:
         _write_all(file, memoryview(rows), plan.rows_offsets[number])
         if heap:
@@ -654,6 +698,8 @@ def _plan_table(
         rows_offsets=tuple(data_offset + int(at) * row_bytes for at in row_starts[:-1]),
         heap_offset=data_offset + int(row_starts[-1]) * row_bytes,
         heap_starts=tuple(int(at) for at in heap_starts[:-1]),
+        nrows=tuple(nrows),
+        heap_bytes=tuple(heap_bytes),
     )
 
 
@@ -664,7 +710,7 @@ def _start_table_file(final: Path, append: bool) -> tuple[Path, int]:
     hidden file beside it, with an empty primary HDU, to rename into place.
     """
     if append and final.exists():
-        return final, final.stat().st_size
+        return final, _check_appendable(final)[0]
     target = final.with_name(f".{final.name}.{uuid.uuid4().hex[:8]}.partial")
     target.write_bytes(fits.PrimaryHDU().header.tostring().encode("ascii"))
     return target, 2880
@@ -679,8 +725,10 @@ def write_table(
 ) -> None:
     """Write a dask DataFrame as a FITS binary table, a partition per task.
 
-    The index is not written. Strings must be ASCII. Integer columns may not
-    hold missing values.
+    The index is not written. Strings must be str or bytes, in ASCII, and a
+    missing string is written as an empty one. Integer columns may not hold
+    missing values. The DataFrame is computed twice (see the module's
+    docstring), and a partition that differs the second time raises.
 
     Args:
         frame (dd.DataFrame): Table to write.
@@ -696,6 +744,9 @@ def write_table(
         NotImplementedError: Raised for a remote path.
         OSError: Raised if the file exists and neither `overwrite` nor
             `append` is set.
+        ValueError: Raised if a file to append to is not FITS, or a
+            partition changed between the passes.
+        TypeError: Raised for a string column holding other objects.
     """
     final = _check_can_write(os.fspath(path), overwrite, append)
     stats = _measure_partitions(frame)

@@ -170,6 +170,32 @@ def test_compressed_beside_plain_images(tmp_path: Path, compute: bool) -> None:
     assert not list(tmp_path.glob(".*"))
 
 
+@pytest.mark.parametrize("compute", [True, False])
+def test_shared_work_is_computed_once(tmp_path: Path, compute: bool) -> None:
+    """An image and a compressed copy of it compute their source blocks once."""
+    calls: list[int] = []
+
+    def counted(block: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+        calls.append(block.size)
+        return block
+
+    values = values_of("int16", (4, 20, 30))
+    source = da.from_array(values, chunks=(1, 20, 30)).map_blocks(counted)
+    written = dafits.HDUList(
+        [
+            fits.PrimaryHDU(source),
+            fits.CompImageHDU(source, tile_shape=(1, 20, 30)),
+        ]
+    ).writeto(tmp_path / "twice.fits", compute=compute)
+    if written is not None:
+        written.compute()
+    # astropy's CompImageHDU probes the data with a tiny block of its own
+    assert calls.count(20 * 30) == 4
+    with fits.open(tmp_path / "twice.fits") as hdul:
+        np.testing.assert_array_equal(hdul[0].data, values)
+        np.testing.assert_array_equal(hdul[1].data, values)
+
+
 def test_compressed_append(tmp_path: Path) -> None:
     path = tmp_path / "grow.fits"
     fits.writeto(path, np.zeros((2, 2), "float32"))

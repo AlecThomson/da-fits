@@ -82,11 +82,15 @@ class _RegionReader:
     """An image on disk that dask slices like an array, reading only what is asked.
 
     Dask fuses slices taken from a block into the read of that block, so
-    `data[k].compute()` reads plane k and not the block around it.
+    `data[k].compute()` reads plane k and not the block around it. Each read
+    first checks the file is the one located, since offsets into a rewritten
+    file would read other bytes.
     """
 
     location: DataLocation
     """Where the image lies"""
+    identity: tuple[int | str, ...]
+    """The file's fingerprint when it was located"""
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -105,6 +109,15 @@ class _RegionReader:
 
     def __getitem__(self, index: object) -> NDArray[np.generic]:
         """Read a region, for any index dask passes: ints, slices and arrays."""
+        found = _fingerprint_file(
+            self.location.path, dict(self.location.storage_options)
+        )
+        if found != self.identity:
+            msg = (
+                f"{self.location.path} has changed since it was opened, so its "
+                "data may have moved: open it again"
+            )
+            raise OSError(msg)
         key = index if isinstance(index, tuple) else (index,)
         if any(isinstance(item, (list, np.ndarray)) for item in key):
             return _read_fancy_region(self.location, key)
@@ -127,7 +140,7 @@ def _build_dask_array(
     # fancy=False would stop dask fusing slices into the read: its slice
     # fusion skips getter_nofancy tasks unless the index is fancy
     return da.from_array(
-        _RegionReader(location),
+        _RegionReader(location, identity),
         chunks=chunks,
         name=f"read-fits-{tokenize(location, identity, chunks)}",
         asarray=False,
@@ -519,6 +532,9 @@ def append(
     """Append data as a new extension, as `astropy.io.fits.append` does.
 
     A missing or empty file is created with the data as its primary HDU.
+    An existing file is written in place: if the write fails, it is cut back
+    to its old length, except when a `Delayed` from `compute=False` fails,
+    which leaves the HDU it started.
 
     Args:
         filename (str | os.PathLike[str]): File to append to.
@@ -527,7 +543,9 @@ def append(
         checksum (bool, optional): Not supported yet. Defaults to False.
         verify (bool, optional): Accepted for compatibility; the file is
             always opened to count its HDUs.
-        compute (bool, optional): See `writeto`. Defaults to True.
+        compute (bool, optional): Write now. If False, nothing is written
+            until the returned `Delayed` is computed, which refuses to write
+            if the file has changed size since. Defaults to True.
         **kwargs (object): Accepted for compatibility.
 
     Returns:
@@ -535,6 +553,7 @@ def append(
 
     Raises:
         NotImplementedError: Raised for `checksum=True` on an existing file.
+        ValueError: Raised if the file is not a whole number of FITS blocks.
     """
     path = Path(_strip_file_scheme(os.fspath(filename)))
     if not path.exists() or path.stat().st_size == 0:

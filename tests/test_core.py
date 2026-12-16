@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import pickle
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import dafits.core
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -163,6 +165,72 @@ def test_compressed_data_read_through_astropy(tmp_path: Path) -> None:
     assert not location.direct
     index = (slice(None), slice(5, 25), 3)
     np.testing.assert_array_equal(read_region(location, index), data[index])
+
+
+@pytest.mark.parametrize("suffix", [".gz", ".bz2", ".zip"])
+def test_whole_file_compression_read_through_astropy(
+    suffix: str, tmp_path: Path
+) -> None:
+    """Offsets in a gzip, bzip2 or zip file are not file offsets, so astropy reads them.
+
+    Random values barely compress, so a direct read would pass the size check.
+    """
+    data = values_of("int16", (300, 400))
+    plain = tmp_path / "image.fits"
+    fits.writeto(plain, data)
+    path = tmp_path / f"image.fits{suffix}"
+    if suffix == ".zip":
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.write(plain, "image.fits")
+    else:
+        fits.writeto(path, data)
+    location = locate(path)
+    assert not location.direct
+    index = (slice(100, 200), 7)
+    np.testing.assert_array_equal(read_region(location, index), data[index])
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        (slice(None, None, 5), slice(2, 30, 3), 4),
+        (slice(None, None, -7), 3, slice(None)),
+        (2, slice(1, None, 9), slice(None, None, 2)),
+    ],
+)
+def test_wide_steps_read_value_by_value(
+    index: tuple[int | slice, ...],
+    write_fits: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step that skips more than max_gap reads its values, not the box between them."""
+    data = values_of("float32", (20, 40, 50))
+    location = locate(write_fits(data))
+    boxes: list[tuple[int, ...]] = []
+    read_box = dafits.core._read_box
+
+    def counted(*args: Any) -> None:
+        boxes.append(args[1].shape)
+        read_box(*args)
+
+    monkeypatch.setattr("dafits.core._read_box", counted)
+    np.testing.assert_array_equal(read_region(location, index, max_gap=0), data[index])
+    stepped = [
+        axis
+        for axis, item in enumerate(index)
+        if isinstance(item, slice) and abs(item.step or 1) > 1
+    ]
+    assert all(shape[stepped[0]] == 1 for shape in boxes)
+
+
+def test_stepped_regions_own_their_memory(write_fits: Callable[..., Path]) -> None:
+    """A stepped region read through its box is copied, not a view holding the box."""
+    data = values_of("float32", (10, 20, 30))
+    location = locate(write_fits(data))
+    index = (slice(None), slice(None, None, 2), slice(1, None, 3))
+    region = read_region(location, index, max_gap=10**9)
+    np.testing.assert_array_equal(region, data[index])
+    assert region.base is None
 
 
 def test_truncated_file_refused(write_fits: Callable[..., Path]) -> None:
