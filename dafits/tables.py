@@ -342,7 +342,7 @@ def plan_column(name: str, dtype: Any, stats: Sequence[PartitionStats]) -> Colum
 
 def is_string_dtype(dtype: Any) -> bool:
     """Check whether a pandas dtype holds strings."""
-    return bool(pd.api.types.is_string_dtype(dtype) or dtype == object)
+    return bool(pd.api.types.is_string_dtype(dtype))
 
 
 def measure_partition(frame: pd.DataFrame) -> PartitionStats:
