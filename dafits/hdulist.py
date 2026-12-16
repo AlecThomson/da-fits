@@ -450,13 +450,10 @@ class _SerializedPlan(NamedTuple):
     """Header and data"""
 
 
-_Plan: TypeAlias = _ImagePlan | _CompressedPlan | _SerializedPlan
-
-
 class _HDUPlans(NamedTuple):
     """What writing a run of HDUs takes"""
 
-    plans: list[_Plan]
+    plans: list[_ImagePlan | _CompressedPlan | _SerializedPlan]
     """One per HDU, in order"""
     images: list[tuple[int, da.Array]]
     """Each uncompressed dask image, with the index of its plan"""
@@ -593,7 +590,7 @@ def _plan_hdus(
     for index, hdu in enumerate(hdus):
         primary = first_ext + index == 0
         runs = None
-        plan: _Plan
+        plan: _ImagePlan | _CompressedPlan | _SerializedPlan
         if isinstance(hdu, fits.CompImageHDU) and isinstance(hdu.data, da.Array):
             plan, runs = _plan_compressed_hdu(hdu, spill_dir, index)
         elif isinstance(hdu, (fits.PrimaryHDU, fits.ImageHDU)) and not isinstance(
@@ -650,7 +647,7 @@ def _lay_out_hdus(
     path: Path,
     offset: int,
     first_ext: int,
-    plans: Sequence[_Plan],
+    plans: Sequence[_ImagePlan | _CompressedPlan | _SerializedPlan],
     runs: Sequence[NDArray[np.object_] | None],
 ) -> list[DataLocation | None]:
     """Write HDUs one after another from `offset`, leaving room for dask data.

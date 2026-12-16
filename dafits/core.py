@@ -143,9 +143,6 @@ def _measure_file_size(
 Ext: TypeAlias = int | str | tuple[str, int]
 """An HDU by index, EXTNAME, or (EXTNAME, EXTVER), as astropy takes them"""
 
-_ImageHDU: TypeAlias = fits.PrimaryHDU | fits.ImageHDU
-"""An HDU astropy reads as an image (CompImageHDU is an ImageHDU)"""
-
 FrozenOptions: TypeAlias = tuple[tuple[str, object], ...]
 """Keyword arguments as sorted (key, value) pairs, hashable and stable to tokenize"""
 
@@ -226,8 +223,9 @@ def lock_codec(compression_type: str | None) -> Generator[None]:
         yield
 
 
-def _compression_type(hdu: _ImageHDU) -> str | None:
+def _compression_type(hdu: fits.PrimaryHDU | fits.ImageHDU) -> str | None:
     """The ZCMPTYPE of a compressed image HDU, or None for any other HDU."""
+    # CompImageHDU subclasses ImageHDU, so it arrives as one
     return hdu.compression_type if isinstance(hdu, fits.CompImageHDU) else None
 
 
@@ -300,7 +298,7 @@ def _astropy_open_kwargs(
     return kwargs
 
 
-def _read_dtype_through_astropy(hdu: _ImageHDU) -> str:
+def _read_dtype_through_astropy(hdu: fits.PrimaryHDU | fits.ImageHDU) -> str:
     """The dtype astropy scales or decompresses an HDU to, from one value.
 
     A one-value read is the only public way to learn it without reading the
