@@ -41,8 +41,7 @@ class _RegionReader:
 
     Dask fuses slices taken from a block into the read of that block, so
     `data[k].compute()` reads plane k and not the block around it. Each read
-    first checks the file is the one located, since offsets into a rewritten
-    file would read other bytes.
+    first checks the file has not been rewritten, which would move its data.
     """
 
     location: DataLocation
@@ -79,9 +78,9 @@ def _build_dask_array(
 ) -> da.Array:
     """A dask array whose tasks each read one block of an image.
 
-    Each task carries only the location and its bounds, never data, so the
-    graph is small to build, pickle and send to a cluster. Task names come
-    from the file's fingerprint, so a rewritten file gets new ones.
+    Tasks carry the location and their bounds, never data, so the graph stays
+    small. Task names come from the file's fingerprint, so a rewritten file
+    gets new ones.
     """
     identity = _fingerprint_file(location.path, dict(location.storage_options))
     # fancy=False would stop dask fusing slices into the read: its slice
@@ -111,8 +110,8 @@ def _match_header_to_read(
 
     astropy drops BSCALE, BZERO and BLANK once it has applied them, leaving
     blank cards so the header keeps its size, unless the values are unsigned
-    integers, whose BZERO it keeps. Assigning data does not do this, so a
-    header is matched to what reading the data would have left.
+    integers, whose BZERO it keeps. Assigning dask data does not, so this
+    does it.
     """
     scaled = (header.get("BSCALE", 1), header.get("BZERO", 0)) != (1, 0)
     if do_not_scale_image_data or not scaled or values.kind == "u":
@@ -201,12 +200,8 @@ def open(
 ) -> HDUList:
     """Open a FITS file as `astropy.io.fits.open` does, with lazy dask image data.
 
-    Each image HDU's `.data` is a dask array whose tasks read their own block
-    of the file, so nothing is read until it is computed. Tables and headers
-    are astropy's own. URLs are read through fsspec.
-
-    `memmap`, `save_backup`, `lazy_load_hdus` and `decompress_in_memory` are
-    accepted for compatibility and ignored: blocks are read on demand.
+    Each image HDU's `.data` is a dask array; nothing is read until it is
+    computed. Tables and headers are astropy's. URLs are read through fsspec.
 
     Args:
         name (str | os.PathLike[str]): Local path or URL.

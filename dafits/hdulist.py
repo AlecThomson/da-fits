@@ -1,12 +1,10 @@
 """An astropy HDUList whose writeto writes dask data in parallel, and the writer behind it.
 
-Uncompressed dask images are given their place in the file, then each task
-writes its block there. Tile-compressed dask images are compressed block by
-block first: each block holds a run of whole tiles, consecutive in the order
-FITS stores them, and its task spills the compressed bytes to a file of its
-own. Once every block is done, the table is assembled and the spilled bytes
-are copied into its heap in tile order, so the output does not depend on
-which task finished first.
+Uncompressed dask images get their place in the file, then each task writes
+its block there. Tile-compressed dask images are compressed first, each task a
+block of consecutive whole tiles, spilling its bytes to its own file. One task
+then builds the table and copies the spilled bytes into its heap in tile
+order, so the output does not depend on which task finished first.
 """
 
 from __future__ import annotations
@@ -108,6 +106,9 @@ def _element_bytes(code: str) -> int:
     """Bytes per element of a FITS binary table type code."""
     sizes = {"B": 1, "L": 1, "A": 1, "X": 1, "I": 2, "J": 4, "E": 4, "K": 8, "D": 8}
     sizes |= {"C": 8, "M": 16}
+    if code not in sizes:
+        msg = f"Unknown FITS column type {code!r}"
+        raise ValueError(msg)
     return sizes[code]
 
 
@@ -118,7 +119,11 @@ def _read_table_column(header: fits.Header, index: int) -> _TableColumn:
     if heap:
         return _TableColumn(name, heap=True, code=heap.group(1))
     dtypes = {"B": "u1", "I": ">i2", "J": ">i4", "K": ">i8", "E": ">f4", "D": ">f8"}
-    return _TableColumn(name, heap=False, code=dtypes[form.lstrip("1")])
+    fixed = re.match(r"^1?([A-Z])$", form)
+    if not fixed or fixed.group(1) not in dtypes:
+        msg = f"Unexpected TFORM{index} {form!r} in a compressed image table"
+        raise ValueError(msg)
+    return _TableColumn(name, heap=False, code=dtypes[fixed.group(1)])
 
 
 def _read_table_columns(header: fits.Header) -> tuple[_TableColumn, ...]:
@@ -271,9 +276,8 @@ def _choose_tile_chunks(
     """Keep chunks that are runs of whole tiles, or choose ones close to them.
 
     The leading axes are cut to one tile and the last split axis rounded to
-    whole tiles. If that would shrink blocks to less than half their size, as
-    for chunks holding whole spectra, chunks are chosen afresh instead, so a
-    cube is never cut into far more blocks than it came in.
+    whole tiles. If that would more than halve the blocks, as for chunks
+    holding whole spectra, chunks are chosen afresh.
     """
     if _is_tile_ordered(chunks, tile_shape):
         return chunks
@@ -376,6 +380,16 @@ def _build_table_rows(
     return rows, max_counts, int(flat.sum())
 
 
+def _check_runs_in_order(runs: Sequence[_TileRun], heap_column: str) -> None:
+    """Raise unless runs, in order, cover every table row once."""
+    row = 0
+    for run in runs:
+        if run.first_row != row:
+            msg = f"Tiles from row {run.first_row} follow row {row - 1}"
+            raise RuntimeError(msg)
+        row += len(run.lengths[heap_column])
+
+
 def _write_compressed_hdu(
     file: IO[bytes], template: _TableTemplate, runs: Sequence[_TileRun]
 ) -> int:
@@ -385,6 +399,8 @@ def _write_compressed_hdu(
     whole number of FITS blocks.
     """
     ordered = sorted(runs, key=lambda run: run.first_row)
+    heap_column = next(column.name for column in template.columns if column.heap)
+    _check_runs_in_order(ordered, heap_column)
     rows, max_counts, heap_size = _build_table_rows(template, ordered)
     header = _build_table_header(template, len(rows), max_counts, heap_size)
     start = file.tell()
@@ -668,9 +684,8 @@ def _gather(
 ) -> da.Array:
     """A 0-d object array of one task calling `func` with each array whole.
 
-    The arrays stay in one array graph and are optimized with it. Handing
-    them to a `Delayed` instead would optimize them on their own, renaming
-    their tasks, so work they share with the rest would be done twice.
+    The arrays stay in the array graph. Handed to a `Delayed`, they would be
+    optimized apart and renamed, so work shared with the rest would run twice.
     """
     pairs: list[object] = []
     start = 0
@@ -730,8 +745,7 @@ def _store_blocks(
 
     Each target takes `target[region] = block` from many tasks at once, so it
     must be safe to write to in parallel. Returns None once written, or a
-    single `Delayed` for the stores when `compute` is False. Unlike
-    `dask.array.store`, the sources are not optimized apart from the rest.
+    single `Delayed` for the stores when `compute` is False.
     """
     if not sources:
         return None
@@ -790,11 +804,8 @@ def _write_hdus(
 ) -> Delayed | None:
     """Write HDUs one after another from `offset`, dask data in parallel.
 
-    Compressed dask images are compressed block by block to spill files
-    beside `path`. One task then lays out the file, which needs their sizes,
-    copying their tiles into place, and uncompressed dask data are stored
-    into their places. It is all one computation, so work the HDUs share is
-    done once. With `compute` False, nothing is written until it runs.
+    In one computation, as the module docstring describes, so work the HDUs
+    share is done once. With `compute` False, nothing is written until it runs.
     """
     spill_dir = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tiles")
     try:
@@ -824,12 +835,7 @@ def _write_new_file(
     output_verify: str = "exception",
     compute: bool = True,
 ) -> Delayed | None:
-    """Write HDUs to a new file, safely under dask's distributed scheduler.
-
-    The file is written beside its final name and renamed into place once
-    every block is written. Every task writes its own block where it belongs
-    in the file, so uncompressed data never pass through this process.
-    """
+    """Write HDUs to a partial file, renamed into place once every block is written."""
     final = _local_path(path)
     if final.exists() and not overwrite:
         msg = (
@@ -875,11 +881,9 @@ def _append_to_file(
 class HDUList(fits.HDUList):  # type: ignore[misc]
     """An `astropy.io.fits.HDUList` that writes dask data in parallel.
 
-    Everything but `writeto` is astropy's. `writeto` to a path writes each
-    dask block from the task that computes it, under any dask scheduler
-    including distributed, where astropy's own writer cannot. A CompImageHDU
-    holding dask data is tile-compressed block by block in parallel, and
-    decompresses to what astropy would have written.
+    Everything but `writeto` is astropy's. Each dask block is written by the
+    task that computes it, under any scheduler, including distributed, where
+    astropy's writer writes zeros.
     """
 
     def writeto(
@@ -893,13 +897,11 @@ class HDUList(fits.HDUList):  # type: ignore[misc]
         """Write the HDUs to a file, as `astropy.io.fits.HDUList.writeto` does.
 
         The file is written beside its final name and renamed into place once
-        every block is written. A compressed dask image is compressed block
-        by block into spill files beside it, which one task then copies into
-        place.
+        every block is written. A CompImageHDU with dask data is compressed
+        block by block, and decompresses to what astropy would write.
 
-        Unlike astropy, image data are written as they are: scaled integers
-        that `dafits.open` read as floats are written as floats, BITPIX -32
-        or -64, not as the integers and BSCALE they were stored as.
+        Unlike astropy, scaled integers that `dafits.open` read as floats are
+        written back as floats.
 
         Args:
             fileobj (str | os.PathLike[str] | IO[bytes]): Path to write. File

@@ -1,18 +1,14 @@
-"""FITS binary tables as dask DataFrames, read and written a partition per task.
+"""FITS binary tables as dask DataFrames, a partition per task.
 
-Each partition reads its rows by byte offset, and only the stretch of the
-heap its variable-length cells point to, then has astropy decode them, so
-scaled, logical, string and unsigned columns read as astropy reads them.
-dask says which columns a computation uses, and only those are kept in memory.
-Columns of several values per row become Arrow fixed-size lists, and
+Each partition reads its rows, and the stretch of heap they point to, by byte
+offset, and astropy decodes them. Only the columns a computation uses are
+kept. Columns of several values per row become Arrow fixed-size lists, and
 variable-length columns Arrow lists.
 
-Writing takes two passes over the DataFrame: one to count rows and measure
-strings and variable-length cells, then one to write each partition's rows
-and heap where the first pass placed them. Both passes must see the same
-partitions, so persist a DataFrame that would come out differently a second
-time (random values, `sample`, a source still being written), or one that is
-costly to compute. A partition that has changed raises rather than writes.
+Writing takes two passes: one measures each partition (rows, string widths,
+cell lengths), the other writes its rows and heap where the first placed
+them. Persist a DataFrame that would differ the second time (random values,
+`sample`, a source still being written) or is costly to compute.
 """
 
 from __future__ import annotations
@@ -804,7 +800,7 @@ def write_table(
     The index is not written. Strings must be str or bytes, in ASCII, and a
     missing string is written as an empty one. Integer columns may not hold
     missing values. The DataFrame is computed twice (see the module's
-    docstring), and a partition that differs the second time raises.
+    docstring).
 
     Args:
         frame (dd.DataFrame): Table to write.

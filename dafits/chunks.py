@@ -90,15 +90,13 @@ def choose_chunks(
     before it gets 1. A block is then a single run of bytes, or, with
     `whole_axes`, one run per index of those axes.
 
-    `whole_axes` are never split, whatever that costs: use them for an axis
-    the work needs whole, such as the spectrum of each pixel.
-
     Args:
         shape (tuple[int, ...]): Shape of the array.
         dtype (DTypeLike): Dtype of its values.
         target_bytes (int | None, optional): Bytes a block should hold.
             Defaults to dask's `array.chunk-size`.
-        whole_axes (Sequence[int], optional): Axes never split. Defaults to ().
+        whole_axes (Sequence[int], optional): Axes never split, whatever the
+            block size, such as the spectral axis. Defaults to ().
         tile_shape (tuple[int, ...] | None, optional): Compression tile shape;
             split axes are rounded to whole tiles. Defaults to None.
 

@@ -1,9 +1,7 @@
-"""Copying images between FITS and zarr, the FITS header kept in the store.
+"""Copying images between FITS and zarr.
 
-Zarr keeps each chunk on its own, so a region costs only the chunks it
-touches, where a FITS image read across its fast axis costs every row in
-between. A store written here carries the FITS header as a string in its
-`fits_header` attribute, so the WCS survives the trip back.
+The FITS header is kept as a string in the store's `fits_header` attribute,
+so the WCS survives the trip back.
 """
 
 from __future__ import annotations

@@ -1,9 +1,7 @@
-"""astropy.io.fits for dask arrays: lazy, chunked FITS image reads, and
-parallel writes that work under any dask scheduler.
+"""astropy.io.fits with dask arrays for image data.
 
-`dafits` mirrors `astropy.io.fits`: `open`, `getdata` and the rest take the
-same arguments and return astropy's own objects, with image data as dask
-arrays. `dafits.core` holds the building blocks, which need no dask.
+`open`, `getdata` and the rest take astropy's arguments and return astropy's
+objects. `dafits.core` holds the building blocks, which need no dask.
 """
 
 from __future__ import annotations

@@ -15,9 +15,11 @@ import pytest
 from astropy.io import fits
 from dafits.hdulist import (
     _append_to_file,
+    _check_runs_in_order,
     _choose_seed_for_row,
     _choose_tile_chunks,
     _is_tile_ordered,
+    _TileRun,
 )
 
 from .conftest import values_of, wcs_header
@@ -229,6 +231,16 @@ def test_tile_order() -> None:
     assert not _is_tile_ordered(((2,), (8, 8, 4), (30,)), tile)
     assert not _is_tile_ordered(((1, 1), (7, 7, 6), (30,)), tile)
     assert not _is_tile_ordered(((1,), (20,), (15, 15)), tile)
+
+
+def test_runs_must_cover_every_row_once() -> None:
+    def run(first_row: int, tiles: int) -> _TileRun:
+        return _TileRun("", first_row, {"COMPRESSED_DATA": [1] * tiles}, {})
+
+    _check_runs_in_order([run(0, 2), run(2, 3)], "COMPRESSED_DATA")
+    for runs in ([run(0, 2), run(3, 1)], [run(0, 2), run(1, 2)], [run(1, 2)]):
+        with pytest.raises(RuntimeError, match="follow row"):
+            _check_runs_in_order(runs, "COMPRESSED_DATA")
 
 
 def test_seed_for_row_wraps() -> None:

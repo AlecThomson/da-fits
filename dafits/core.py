@@ -1,8 +1,5 @@
-"""The building blocks of dafits, without dask: where an image's data lie, and
-reading and writing regions of it by byte offset.
-
-`dafits` is built on these, and they suit any other way of running tasks
-(threads, processes, `concurrent.futures`) just as well.
+"""Where an image's data lie in a file, and reading and writing regions of it
+by byte offset. Needs no dask.
 """
 
 from __future__ import annotations
@@ -126,11 +123,10 @@ def _write_all(file: io.RawIOBase, data: memoryview, offset: int) -> None:
 def _fingerprint_file(
     path: str, storage_options: Mapping[str, object] | None = None
 ) -> tuple[int | str, ...]:
-    """What identifies a file's current contents.
+    """Inode, size and mtime of a file, or a remote file's equivalents.
 
-    Read tasks are named from it, so a rewritten file gets new task names and
-    a graph never reuses blocks of the old one, and each read checks it, so a
-    file rewritten after it was opened is not read at stale offsets.
+    Read tasks are named from it, and check it before reading, so a rewritten
+    file is never read at its old offsets.
     """
     if not _is_remote(path):
         stat = Path(_strip_file_scheme(path)).stat()
@@ -438,9 +434,8 @@ def locate(
         path, do_not_scale_image_data, uint, storage_options
     )
     with warnings.catch_warnings():
-        # A truncated file is refused with the bytes it lacks, which says more
-        # than astropy's warning. astropy warns on open and again as it reads
-        # later headers, so the filter covers both.
+        # Our error says how many bytes a truncated file lacks; astropy's
+        # warning, on open and on each later header, does not.
         warnings.filterwarnings("ignore", "File may have been truncated")
         with fits.open(path, memmap=False, lazy_load_hdus=True, **open_kwargs) as hdul:
             return locate_in_hdulist(
@@ -535,10 +530,9 @@ def build_image_header(
 def _reserve_hdu(
     path: str | Path, offset: int, header: fits.Header, nbytes: int
 ) -> int:
-    """Write a header at `offset` and reserve its padded data unit after it.
+    """Write a header at `offset`, reserving a sparse hole for its padded data unit.
 
-    The data unit is left as a hole, which reads as zeros and takes no disk
-    space until it is written. Returns the byte at which the data unit starts.
+    Returns the byte the data unit starts at.
     """
     header_bytes = header.tostring().encode("ascii")
     data_offset = offset + len(header_bytes)
@@ -616,9 +610,8 @@ def create(
 ) -> DataLocation:
     """Create a FITS file with an image whose data are filled in later.
 
-    The data start as a hole in the file, which reads as zeros and costs no
-    disk space or time to make. Fill it with `write_region`, from any number of
-    processes at once. Tables can be added after it with `astropy.io.fits.append`.
+    The data start as a sparse hole that reads as zeros. Fill it with
+    `write_region`, from many processes at once.
 
     Args:
         path (str | Path): File to create.
@@ -944,11 +937,9 @@ def read_region(
 ) -> NDArray[np.generic]:
     """Read a region of an image's data into memory.
 
-    The region is read in as few reads as the gaps between its bytes allow:
-    gaps up to `max_gap` are read through and dropped. A step that skips more
-    than `max_gap` between the values it keeps reads them one at a time
-    instead. Data that are scaled or tile-compressed, or in a gzip, bzip2 or
-    zip file, are read through astropy.
+    Bytes up to `max_gap` apart are read in one go and the gap dropped; a
+    step that skips more reads its values one at a time. Scaled or
+    tile-compressed data, and gzip, bzip2 or zip files, are read through astropy.
 
     Args:
         location (DataLocation): Where the data lie, from `locate`.

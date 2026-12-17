@@ -3,8 +3,8 @@
 Open an image with `xr.open_dataset(path, engine="dafits")`, or
 `open_dataarray`. Dimensions are named from the CTYPEs, axes with a world
 coordinate of their own get it as a coordinate, and the header is kept as a
-string in the `fits_header` attribute. Pass `chunks={}` for dask chunks that
-read each block in as few runs of bytes as possible.
+string in the `fits_header` attribute. Pass `chunks={}` for dafits' chunks
+(see `dafits.chunks.choose_chunks`).
 
 Every dimension also gets a pixel coordinate, such as `ra_pixel`: where each
 value sits in the original image, counting from 0. It follows the data as
