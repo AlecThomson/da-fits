@@ -232,7 +232,8 @@ def test_stepped_regions_own_their_memory(write_fits: Callable[..., Path]) -> No
     index = (slice(None), slice(None, None, 2), slice(1, None, 3))
     region = read_region(location, index, max_gap=10**9, memmap=False)
     np.testing.assert_array_equal(region, data[index])
-    assert region.base is None
+    owner = region if region.base is None else region.base
+    assert owner.nbytes == region.nbytes
 
 
 @pytest.mark.parametrize(
@@ -402,11 +403,12 @@ def test_write_refuses_wrong_shapes_and_steps(tmp_path: Path) -> None:
         write_region(location, (slice(None, None, 2),), np.zeros((2, 4)))
 
 
-def test_write_converts_in_bounded_slabs(tmp_path: Path) -> None:
-    """A slab smaller than one run still writes every value in place."""
-    data = values_of("int32", (3, 50, 40))
+@pytest.mark.parametrize("dtype", ["int32", "uint16", ">f4"])
+def test_write_converts_in_bounded_slabs(dtype: str, tmp_path: Path) -> None:
+    """Slabs smaller than one run, the last one partial, still write every value in place."""
+    data = values_of(dtype.lstrip(">"), (3, 50, 41)).astype(dtype)
     location = create(tmp_path / "x.fits", shape=data.shape, dtype=data.dtype)
-    write_region(location, ..., data, max_slab=100)
+    write_region(location, ..., data, max_slab=104)
     np.testing.assert_array_equal(fits.getdata(tmp_path / "x.fits"), data)
 
 

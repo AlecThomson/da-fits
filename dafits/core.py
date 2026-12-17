@@ -822,18 +822,20 @@ def _decode_in_place(
 
 
 def _encode_values(
-    values: NDArray[np.generic], location: DataLocation
+    values: NDArray[np.generic], location: DataLocation, scratch: NDArray[np.generic]
 ) -> NDArray[np.generic]:
-    """Big-endian stored bytes for some values, as a new array."""
-    stored = np.dtype(location.stored)
+    """Big-endian stored bytes for some values, in `scratch` unless the values are stored so already."""
+    if not location.sign_flip and values.dtype == scratch.dtype:
+        return values
+    encoded = scratch[: values.size]
     if not location.sign_flip:
-        return values.astype(stored)
+        np.copyto(encoded, values, casting="unsafe")
+        return encoded
     native = values.astype(location.dtype, copy=False)
-    unsigned = native.view(f"u{native.dtype.itemsize}").astype(
-        stored.str.replace("i", "u")
-    )
+    unsigned = encoded.view(encoded.dtype.str.replace("i", "u"))
+    np.copyto(unsigned, native.view(f"u{native.dtype.itemsize}"))
     unsigned ^= np.array(location.sign_flip, dtype=unsigned.dtype)
-    return unsigned.view(stored)
+    return encoded
 
 
 def _read_through_astropy(location: DataLocation, index: Index) -> NDArray[np.generic]:
@@ -1036,25 +1038,31 @@ def read_region(
     if 0 in box.shape:
         empty = np.empty(box.result_shape, dtype=location.dtype)
         return _fill(out, empty)
+    remote = _is_remote(location.path)
+    if memmap is None and out is not None:
+        # A map copies the region straight into out, so the runs need no plan
+        memmap = not remote
+    if memmap:
+        return _read_mapped(location, items, out)
     gap = _choose_max_gap(location.path) if max_gap is None else max_gap
     itemsize = np.dtype(location.stored).itemsize
     runs = _plan_runs(location.shape, box, itemsize, location.offset)
     spans = _merge_runs(runs, gap, max(max_span, runs.nbytes))
-    if memmap is None:
+    if memmap is None and not remote:
         result_bytes = math.prod(box.result_shape) * itemsize
-        memmap = not _is_remote(location.path) and (
-            out is not None or _maps_faster(runs, spans, result_bytes)
-        )
-    if memmap:
-        return _read_mapped(location, items, out)
+        if _maps_faster(runs, spans, result_bytes):
+            return _read_mapped(location, items, out)
     axis = _find_wide_step(location, items, gap)
     if axis is not None and 0 not in box.result_shape:
         return _fill(out, _read_step_by_step(location, items, axis, gap, max_span))
     stored = np.empty(box.shape, dtype=location.stored)
     _read_box(location, runs, spans, stored)
-    region = _decode_in_place(stored, location)[box.view]
-    # A stepped view would keep the whole box alive
-    return _fill(out, region if box.is_simple else region.copy())
+    if box.is_simple:
+        return _fill(out, _decode_in_place(stored, location)[box.view])
+    # Only the values a stepped view keeps are swapped, as they are copied out
+    # of the box, which the copy then frees
+    kept = np.array(stored[box.view], dtype=stored.dtype.newbyteorder("="))
+    return _fill(out, _decode_in_place(kept, location))
 
 
 def _check_writable(location: DataLocation, box: _Box, index: Index) -> None:
@@ -1121,13 +1129,18 @@ def write_region(
     if not values.size:
         return
     flat = np.ascontiguousarray(values).reshape(-1)
-    itemsize = np.dtype(location.stored).itemsize
-    runs = _plan_runs(location.shape, box, itemsize, location.offset)
-    slab = max(1, max_slab // itemsize)
+    stored = np.dtype(location.stored)
+    runs = _plan_runs(location.shape, box, stored.itemsize, location.offset)
+    slab = max(1, max_slab // stored.itemsize)
+    # One buffer encodes every slab, as touching new memory for each costs
+    # more than encoding into it
+    scratch = np.empty(min(slab, flat.size), dtype=stored)
     with _open_file(location.path, "r+b") as file:
         for begin in range(0, flat.size, slab):
-            data = _encode_values(flat[begin : begin + slab], location)
-            _write_slab(file, runs, memoryview(data.view(np.uint8)), begin, itemsize)
+            data = _encode_values(flat[begin : begin + slab], location, scratch)
+            _write_slab(
+                file, runs, memoryview(data.view(np.uint8)), begin, stored.itemsize
+            )
 
 
 @dataclass(frozen=True)
