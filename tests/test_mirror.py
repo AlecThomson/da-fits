@@ -370,9 +370,9 @@ def test_slices_read_only_their_region(
     path = write_fits(values)
     reads: list[Any] = []
 
-    def counted(location: Any, index: Any = ...) -> Any:
+    def counted(location: Any, index: Any = ..., memmap: bool | None = None) -> Any:
         reads.append(index)
-        return read_region(location, index)
+        return read_region(location, index, memmap=memmap)
 
     monkeypatch.setattr("dafits.mirror.read_region", counted)
     data = read_image(path, chunks=(4, 16, 20))
@@ -381,6 +381,30 @@ def test_slices_read_only_their_region(
     reads.clear()
     np.testing.assert_array_equal(data[:, 2:4, 7].compute(), values[:, 2:4, 7])
     assert [index[1:] for index in reads] == [(slice(2, 4, None), 7)] * 2
+
+
+@pytest.mark.parametrize("memmap", [None, False, True])
+def test_memmap_chooses_how_tasks_read(
+    memmap: bool | None,
+    write_fits: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """getdata and open pass memmap to each read, as astropy's open takes it."""
+    values = values_of("float32", (8, 16, 20))
+    path = write_fits(values)
+    asked: list[bool | None] = []
+
+    def counted(location: Any, index: Any = ..., memmap: bool | None = None) -> Any:
+        asked.append(memmap)
+        return read_region(location, index, memmap=memmap)
+
+    monkeypatch.setattr("dafits.mirror.read_region", counted)
+    data = dafits.getdata(path, memmap=memmap, chunks=(4, 16, 20))
+    assert isinstance(data, da.Array)
+    np.testing.assert_array_equal(data[:, 3:5, 2:9].compute(), values[:, 3:5, 2:9])
+    with dafits.open(path, memmap=memmap, chunks=(8, 16, 20)) as hdul:
+        np.testing.assert_array_equal(hdul[0].data.compute(), values)
+    assert asked == [memmap] * 3
 
 
 @pytest.mark.parametrize(

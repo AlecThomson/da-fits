@@ -85,9 +85,10 @@ def test_read_region_matches_astropy(
     rng = np.random.default_rng(1)
     for _ in range(60):
         index = random_index(rng, data.shape)
-        got = read_region(location, index)
-        assert got.dtype.isnative
-        np.testing.assert_array_equal(got, reference[index], err_msg=str(index))
+        for memmap in (False, True):
+            got = read_region(location, index, memmap=memmap)
+            assert got.dtype.isnative
+            np.testing.assert_array_equal(got, reference[index], err_msg=str(index))
 
 
 @pytest.mark.parametrize(("max_gap", "max_span"), [(0, 1), (10**9, 10**9), (64, 200)])
@@ -98,7 +99,7 @@ def test_merging_does_not_change_values(
     data = values_of("float32", (5, 40, 30))
     location = locate(write_fits(data))
     index = (slice(1, 4), slice(3, 31), slice(7, 19))
-    got = read_region(location, index, max_gap=max_gap, max_span=max_span)
+    got = read_region(location, index, max_gap=max_gap, max_span=max_span, memmap=False)
     np.testing.assert_array_equal(got, data[index])
 
 
@@ -210,11 +211,12 @@ def test_wide_steps_read_value_by_value(
     read_box = dafits.core._read_box
 
     def counted(*args: Any) -> None:
-        boxes.append(args[1].shape)
+        boxes.append(args[3].shape)
         read_box(*args)
 
     monkeypatch.setattr("dafits.core._read_box", counted)
-    np.testing.assert_array_equal(read_region(location, index, max_gap=0), data[index])
+    got = read_region(location, index, max_gap=0, memmap=False)
+    np.testing.assert_array_equal(got, data[index])
     stepped = [
         axis
         for axis, item in enumerate(index)
@@ -228,9 +230,74 @@ def test_stepped_regions_own_their_memory(write_fits: Callable[..., Path]) -> No
     data = values_of("float32", (10, 20, 30))
     location = locate(write_fits(data))
     index = (slice(None), slice(None, None, 2), slice(1, None, 3))
-    region = read_region(location, index, max_gap=10**9)
+    region = read_region(location, index, max_gap=10**9, memmap=False)
     np.testing.assert_array_equal(region, data[index])
     assert region.base is None
+
+
+@pytest.mark.parametrize(
+    ("index", "mapped"),
+    [
+        ((slice(None), slice(4, 12), slice(8, 16)), True),
+        ((slice(None), 5, 7), True),
+        ((slice(None, None, 3),), True),
+        ((slice(None), slice(4, 12)), False),
+        ((2,), False),
+    ],
+    ids=["window", "spectrum", "wide step", "bands", "plane"],
+)
+def test_sparse_regions_are_memmapped(
+    index: tuple[int | slice, ...],
+    mapped: bool,
+    write_fits: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows, spectra and wide steps map the file; whole rows and planes read it."""
+    data = values_of("float32", (20, 64, 512))
+    location = locate(write_fits(data))
+    calls: list[str] = []
+    read_mapped, read_box = dafits.core._read_mapped, dafits.core._read_box
+
+    def mapping(*args: Any) -> Any:
+        calls.append("mapped")
+        return read_mapped(*args)
+
+    def reading(*args: Any) -> Any:
+        calls.append("read")
+        return read_box(*args)
+
+    monkeypatch.setattr("dafits.core._read_mapped", mapping)
+    monkeypatch.setattr("dafits.core._read_box", reading)
+    np.testing.assert_array_equal(read_region(location, index), data[index])
+    assert calls == ["mapped" if mapped else "read"]
+
+
+@pytest.mark.parametrize("memmap", [False, True])
+@pytest.mark.parametrize("dtype", ["int16", "uint16", "float32"])
+def test_read_region_into_out(
+    memmap: bool, dtype: str, write_fits: Callable[..., Path]
+) -> None:
+    """A region read into `out` is cast to its dtype, and `out` comes back."""
+    data = values_of(dtype, (6, 10, 12))
+    location = locate(write_fits(data))
+    index = (slice(1, 5), slice(2, 9), 3)
+    out = np.full((4, 7), np.nan)
+    got = read_region(location, index, memmap=memmap, out=out)
+    assert got is out
+    np.testing.assert_array_equal(out, data[index].astype(np.float64))
+
+
+def test_read_region_refuses_a_misshapen_out(write_fits: Callable[..., Path]) -> None:
+    location = locate(write_fits(values_of("float32", (6, 10))))
+    with pytest.raises(ValueError, match="out is shaped"):
+        read_region(location, (slice(0, 2),), out=np.empty((2, 9)))
+
+
+def test_read_region_maps_only_local_direct_data(tmp_path: Path) -> None:
+    path = tmp_path / "image.fits.gz"
+    fits.PrimaryHDU(np.arange(6, dtype=np.float32)).writeto(path)
+    with pytest.raises(ValueError, match="cannot be memory mapped"):
+        read_region(locate(path), memmap=True)
 
 
 def test_truncated_file_refused(write_fits: Callable[..., Path]) -> None:

@@ -9,6 +9,7 @@ import functools
 import importlib
 import io
 import math
+import mmap
 import operator
 import os
 import re
@@ -881,18 +882,62 @@ def _gather_runs(
 
 def _read_box(
     location: DataLocation,
-    box: _Box,
+    runs: _Runs,
+    spans: list[tuple[int, int]],
     out: NDArray[np.generic],
-    max_gap: int,
-    max_span: int,
 ) -> None:
-    """Read the bytes of a box into an array of its shape, in merged spans."""
-    runs = _plan_runs(location.shape, box, out.itemsize, location.offset)
+    """Read the bytes of a box, its runs merged into spans, into an array of its shape."""
     out_bytes = out.reshape(-1).view(np.uint8)
-    spans = _merge_runs(runs, max_gap, max(max_span, runs.nbytes))
     with _open_file(location.path, "rb", dict(location.storage_options)) as file:
         for first, stop in spans:
             _read_span(file, runs, first, stop, out_bytes)
+
+
+def _maps_faster(runs: _Runs, spans: list[tuple[int, int]], result_bytes: int) -> bool:
+    """Whether a memory map reads a local region faster than its merged spans.
+
+    A map copies only the pages a region touches, in one pass, but takes a
+    page fault for each, where one large read does not. So it suits regions
+    whose spans would mostly read gaps, or are many reads of under a page each.
+    """
+    firsts = runs.offsets[[first for first, _ in spans]]
+    lasts = runs.offsets[[stop - 1 for _, stop in spans]]
+    read_bytes = int(np.sum(lasts - firsts)) + len(spans) * runs.nbytes
+    mostly_gaps = read_bytes > 2 * result_bytes
+    many_small = len(spans) > 1 and read_bytes < len(spans) * mmap.PAGESIZE
+    return mostly_gaps or many_small
+
+
+def _read_mapped(
+    location: DataLocation,
+    items: tuple[IndexItem, ...],
+    out: NDArray[np.generic] | None,
+) -> NDArray[np.generic]:
+    """Read a region of a local file through a memory map of its data."""
+    mapped = np.memmap(
+        _strip_file_scheme(location.path),
+        dtype=location.stored,
+        mode="r",
+        offset=location.offset,
+        shape=location.shape,
+    )
+    values = mapped[items]
+    if out is not None and not location.sign_flip:
+        # One pass: the copy swaps the bytes and casts as it goes
+        out[...] = values
+        return out
+    native = np.dtype(location.stored).newbyteorder("=")
+    return _fill(out, _decode_in_place(np.array(values, dtype=native), location))
+
+
+def _fill(
+    out: NDArray[np.generic] | None, region: NDArray[np.generic]
+) -> NDArray[np.generic]:
+    """The region itself, or `out` with the region copied in."""
+    if out is None:
+        return region
+    out[...] = region
+    return out
 
 
 def _find_wide_step(
@@ -922,7 +967,11 @@ def _read_step_by_step(
         raise TypeError(msg)
     planes = [
         read_region(
-            location, (*items[:axis], at, *items[axis + 1 :]), max_gap, max_span
+            location,
+            (*items[:axis], at, *items[axis + 1 :]),
+            max_gap,
+            max_span,
+            memmap=False,
         )
         for at in range(*item.indices(location.shape[axis]))
     ]
@@ -935,12 +984,18 @@ def read_region(
     index: Index = Ellipsis,
     max_gap: int | None = None,
     max_span: int = 32 * 1024**2,
+    memmap: bool | None = None,
+    out: NDArray[np.generic] | None = None,
 ) -> NDArray[np.generic]:
     """Read a region of an image's data into memory.
 
     Bytes up to `max_gap` apart are read in one go and the gap dropped; a
-    step that skips more reads its values one at a time. Scaled or
-    tile-compressed data, and gzip, bzip2 or zip files, are read through astropy.
+    step that skips more reads its values one at a time. A region of a local
+    file that those reads would mostly spend on gaps, such as a window
+    narrower than the image, or that would take many reads of under a page,
+    such as a spectrum, is read through a memory map instead, which copies
+    only the pages it touches. Scaled or tile-compressed data, and gzip, bzip2
+    or zip files, are read through astropy.
 
     Args:
         location (DataLocation): Where the data lie, from `locate`.
@@ -950,28 +1005,56 @@ def read_region(
             merge two runs. Defaults to 64 KiB locally and 4 MiB for a URL.
         max_span (int, optional): Largest merged read, which bounds the scratch
             memory a read needs on top of its result. Defaults to 32 MiB.
+        memmap (bool | None, optional): Read a local file through a memory
+            map (True) or in merged reads (False). Defaults to None, choosing
+            as above, and mapping whenever `out` is given, which a map fills
+            in one pass.
+        out (NDArray[np.generic] | None, optional): Array shaped as the region
+            to read it into, cast as numpy assignment casts. Defaults to None,
+            a fresh array.
 
     Returns:
-        NDArray[np.generic]: The region, native byte order, a fresh array.
+        NDArray[np.generic]: The region, native byte order: `out`, or a fresh
+            array.
 
     Raises:
         TypeError: Raised for an index that is not ints, slices and Ellipsis.
         IndexError: Raised for too many indices, or an int out of range.
+        ValueError: Raised if `out` is not shaped as the region, or a memory
+            map is asked of data that are remote, scaled or compressed.
     """
-    if not location.direct:
-        return _read_through_astropy(location, index)
     items = _expand_ellipsis(index, location.ndim)
     box = _find_box(items, location.shape)
+    if out is not None and out.shape != box.result_shape:
+        msg = f"out is shaped {out.shape}, but the region is {box.result_shape}"
+        raise ValueError(msg)
+    if memmap and (not location.direct or _is_remote(location.path)):
+        msg = f"HDU {location.ext} of {location.path} cannot be memory mapped"
+        raise ValueError(msg)
+    if not location.direct:
+        return _fill(out, _read_through_astropy(location, index))
+    if 0 in box.shape:
+        empty = np.empty(box.result_shape, dtype=location.dtype)
+        return _fill(out, empty)
     gap = _choose_max_gap(location.path) if max_gap is None else max_gap
+    itemsize = np.dtype(location.stored).itemsize
+    runs = _plan_runs(location.shape, box, itemsize, location.offset)
+    spans = _merge_runs(runs, gap, max(max_span, runs.nbytes))
+    if memmap is None:
+        result_bytes = math.prod(box.result_shape) * itemsize
+        memmap = not _is_remote(location.path) and (
+            out is not None or _maps_faster(runs, spans, result_bytes)
+        )
+    if memmap:
+        return _read_mapped(location, items, out)
     axis = _find_wide_step(location, items, gap)
     if axis is not None and 0 not in box.result_shape:
-        return _read_step_by_step(location, items, axis, gap, max_span)
-    out = np.empty(box.shape, dtype=location.stored)
-    if out.size:
-        _read_box(location, box, out, gap, max_span)
-    region = _decode_in_place(out, location)[box.view]
+        return _fill(out, _read_step_by_step(location, items, axis, gap, max_span))
+    stored = np.empty(box.shape, dtype=location.stored)
+    _read_box(location, runs, spans, stored)
+    region = _decode_in_place(stored, location)[box.view]
     # A stepped view would keep the whole box alive
-    return region if box.is_simple else region.copy()
+    return _fill(out, region if box.is_simple else region.copy())
 
 
 def _check_writable(location: DataLocation, box: _Box, index: Index) -> None:

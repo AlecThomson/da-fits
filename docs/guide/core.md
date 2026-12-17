@@ -51,8 +51,20 @@ plane[0, 199:202], plane[0, 199:202].sum()
 ```
 
 Bytes up to `max_gap` apart are read in one go and the gap dropped, so a
-strided read of nearby values costs one read rather than many. Scaled or
-tile-compressed data, and gzip, bzip2 or zip files, are read through astropy.
+strided read of nearby values costs one read rather than many. A region those
+reads would mostly spend on gaps, such as a window narrower than the image, is
+read through a memory map instead, which copies only the pages it touches.
+Pass `memmap` to choose either way. Scaled or tile-compressed data, and gzip,
+bzip2 or zip files, are read through astropy.
+
+`out` reads a region into an array you already have, cast to its dtype as it
+is copied:
+
+```{code-cell} python
+window = np.empty((16, 50, 50))
+read_region(location, (slice(None), slice(175, 225), slice(175, 225)), out=window)
+window[0, 23:27, 23:27]
+```
 
 `FitsTarget` lets `dask.array.store` write into a file laid out this way,
 each task writing its own block. Use `lock=False`: no two blocks share bytes.

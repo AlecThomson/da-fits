@@ -48,6 +48,8 @@ class _RegionReader:
     """Where the image lies"""
     identity: tuple[int | str, ...]
     """The file's fingerprint when it was located"""
+    memmap: bool | None
+    """Whether to read through a memory map, or None to choose per read"""
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -70,11 +72,13 @@ class _RegionReader:
                 "data may have moved: open it again"
             )
             raise OSError(msg)
-        return read_region(self.location, index)
+        return read_region(self.location, index, memmap=self.memmap)
 
 
 def _build_dask_array(
-    location: DataLocation, chunks: tuple[tuple[int, ...], ...]
+    location: DataLocation,
+    chunks: tuple[tuple[int, ...], ...],
+    memmap: bool | None,
 ) -> da.Array:
     """A dask array whose tasks each read one block of an image.
 
@@ -86,7 +90,7 @@ def _build_dask_array(
     # fancy=False would stop dask fusing slices into the read: its slice
     # fusion skips getter_nofancy tasks unless the index is fancy
     return da.from_array(
-        _RegionReader(location, identity),
+        _RegionReader(location, identity, memmap),
         chunks=chunks,
         name=f"read-fits-{tokenize(location, identity, chunks)}",
         asarray=False,
@@ -133,6 +137,7 @@ def _attach_dask_data(
     open_kwargs: Mapping[str, object],
     storage_options: Mapping[str, object] | None,
     file_bytes: int,
+    memmap: bool | None,
 ) -> None:
     """Replace an image HDU's data with a dask array that reads it lazily."""
     hdu = hdul[index]
@@ -145,7 +150,7 @@ def _attach_dask_data(
     explicit = _normalize_chunk_spec(
         chunks, location.shape, location.dtype, hdu.header, whole_axes, tile_shape
     )
-    hdu.data = _build_dask_array(location, explicit)
+    hdu.data = _build_dask_array(location, explicit, memmap)
     _match_header_to_read(hdu.header, np.dtype(location.dtype), do_not_scale)
 
 
@@ -185,7 +190,7 @@ def _open_readonly(
 def open(
     name: str | os.PathLike[str],
     mode: str = "readonly",
-    memmap: bool | None = None,  # noqa: ARG001
+    memmap: bool | None = None,
     save_backup: bool = False,  # noqa: ARG001
     cache: bool = True,
     lazy_load_hdus: bool | None = None,  # noqa: ARG001
@@ -206,7 +211,9 @@ def open(
     Args:
         name (str | os.PathLike[str]): Local path or URL.
         mode (str, optional): "readonly" or "denywrite". Defaults to "readonly".
-        memmap (bool | None, optional): Ignored.
+        memmap (bool | None, optional): Read local, uncompressed images
+            through a memory map: True always, False never. Defaults to None,
+            choosing per read as `dafits.core.read_region` does.
         save_backup (bool, optional): Ignored.
         cache (bool, optional): See astropy. Defaults to True.
         lazy_load_hdus (bool | None, optional): Ignored.
@@ -250,6 +257,7 @@ def open(
                     kwargs,
                     fsspec_kwargs,
                     file_bytes,
+                    memmap,
                 )
     except BaseException:
         hdul.close()
@@ -323,6 +331,7 @@ def getdata(
     mode: str = "readonly",
     use_fsspec: bool | None = None,
     fsspec_kwargs: Mapping[str, object] | None = None,
+    memmap: bool | None = None,
     **kwargs: object,
 ) -> HDUData: ...
 
@@ -343,6 +352,7 @@ def getdata(
     mode: str = "readonly",
     use_fsspec: bool | None = None,
     fsspec_kwargs: Mapping[str, object] | None = None,
+    memmap: bool | None = None,
     **kwargs: object,
 ) -> tuple[HDUData, fits.Header]: ...
 
@@ -362,6 +372,7 @@ def getdata(
     mode: str = "readonly",
     use_fsspec: bool | None = None,
     fsspec_kwargs: Mapping[str, object] | None = None,
+    memmap: bool | None = None,
     **kwargs: object,
 ) -> HDUData | tuple[HDUData, fits.Header]:
     """Get an HDU's data, as `astropy.io.fits.getdata` does, lazily for images.
@@ -387,6 +398,7 @@ def getdata(
         use_fsspec (bool | None, optional): See `open`. Defaults to None.
         fsspec_kwargs (Mapping[str, object] | None, optional): See `open`.
             Defaults to None.
+        memmap (bool | None, optional): See `open`. Defaults to None.
         **kwargs (object): Passed to `astropy.io.fits.open`.
 
     Returns:
@@ -404,7 +416,15 @@ def getdata(
         if _has_image_data(hdul[index]):
             file_bytes = _measure_file_size(path, fsspec_kwargs)
             _attach_dask_data(
-                hdul, index, path, chunks, whole_axes, kwargs, fsspec_kwargs, file_bytes
+                hdul,
+                index,
+                path,
+                chunks,
+                whole_axes,
+                kwargs,
+                fsspec_kwargs,
+                file_bytes,
+                memmap,
             )
         # Read inside the open file: table data load here, before it closes
         data, found = hdul[index].data, hdul[index].header
