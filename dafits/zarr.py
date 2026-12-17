@@ -6,6 +6,7 @@ so the WCS survives the trip back.
 
 from __future__ import annotations
 
+import math
 import os
 import warnings
 from collections.abc import Mapping, Sequence
@@ -252,6 +253,66 @@ def read_zarr(
     return da.from_zarr(array), header
 
 
+def choose_store_layout(
+    shape: tuple[int, ...],
+    dtype: DTypeLike,
+    chunk_bytes: int,
+    shard_bytes: int,
+    whole_axes: Sequence[int] = (),
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Zarr chunks and shards for an image: square tiles, in shards of whole rows.
+
+    A zarr store keeps each chunk separately, so a tile reads a region more
+    cheaply than the full-width band a FITS file is read in. The tile is the
+    squarest of `chunk_bytes` across the image plane, the last two axes longer
+    than 1 outside `whole_axes`, spread evenly over the width so that no thin
+    tile is left at its edge. Axes in `whole_axes` are never split, and any
+    other axis is chunked by 1.
+
+    A shard is a run of whole rows of tiles, so fine chunks do not mean a file
+    each. `fits_to_zarr` reads a shard per task, so a shard holds at most
+    `shard_bytes`, and a tile is never taller than a shard.
+
+    Args:
+        shape (tuple[int, ...]): Shape of the image.
+        dtype (DTypeLike): Dtype of its values.
+        chunk_bytes (int): Bytes a chunk should hold at most.
+        shard_bytes (int): Bytes a shard should hold at most.
+        whole_axes (Sequence[int], optional): Axes never split, such as the
+            spectral axis. Defaults to ().
+
+    Returns:
+        tuple[tuple[int, ...], tuple[int, ...]]: The chunk and shard shapes.
+
+    Raises:
+        ValueError: Raised if fewer than two axes are left to tile.
+    """
+    whole = set(whole_axes)
+    plane = [a for a, size in enumerate(shape) if a not in whole and size > 1][-2:]
+    if len(plane) != 2:
+        msg = f"No image plane to tile in shape {shape} with whole axes {whole_axes}."
+        raise ValueError(msg)
+    y_axis, x_axis = plane
+    ny, nx = shape[y_axis], shape[x_axis]
+    pixel_bytes = np.dtype(dtype).itemsize * math.prod(shape[a] for a in whole)
+    area = min(ny * nx, max(1, chunk_bytes // pixel_bytes))
+    band_rows = min(ny, max(1, shard_bytes // (pixel_bytes * nx)))
+
+    rows = max(1, min(band_rows, math.isqrt(area)))
+    cols = min(nx, max(1, area // rows))
+    # zarr stores a partial edge chunk at its full width, so spread the width
+    cols = math.ceil(nx / math.ceil(nx / cols))
+    # The area the evening-up freed goes back to rows: fewer chunks, same memory
+    rows = max(1, min(band_rows, area // cols))
+    shard_rows = band_rows - band_rows % rows
+
+    chunks = [shape[a] if a in whole else 1 for a in range(len(shape))]
+    shards = list(chunks)
+    chunks[y_axis], chunks[x_axis] = rows, cols
+    shards[y_axis], shards[x_axis] = shard_rows, math.ceil(nx / cols) * cols
+    return tuple(chunks), tuple(shards)
+
+
 def _choose_store_shape(
     spec: ChunkSpec,
     shape: tuple[int, ...],
@@ -288,8 +349,8 @@ def fits_to_zarr(
             Defaults to 0.
         chunks (ChunkSpec, optional): Zarr chunks, as dafits.open takes them,
             axis names included. Defaults to "auto".
-        shards (ChunkSpec, optional): Zarr shards, likewise, each a whole
-            number of chunks. Defaults to None, a file per chunk.
+        shards (ChunkSpec, optional): Zarr shards, likewise, rounded up to
+            whole chunks. Defaults to None, a file per chunk.
         whole_axes (Sequence[AxisName], optional): Axes never split, such as
             "FREQ". Defaults to ().
         compressors (CompressorsLike, optional): Zarr compressors. Defaults to "auto".
@@ -307,11 +368,15 @@ def fits_to_zarr(
         header = hdul[ext].header.copy()
         shape, dtype = tuple(hdul[ext].data.shape), hdul[ext].data.dtype
     store_chunks = _choose_store_shape(chunks, shape, dtype, header, whole_axes)
-    store_shards = (
-        None
-        if shards is None
-        else _choose_store_shape(shards, shape, dtype, header, whole_axes)
-    )
+    store_shards = None
+    if shards is not None:
+        # Clipped to the image, a shard can stop part of the way into a chunk,
+        # and zarr wants whole chunks
+        clipped = _choose_store_shape(shards, shape, dtype, header, whole_axes)
+        store_shards = tuple(
+            math.ceil(shard / chunk) * chunk
+            for shard, chunk in zip(clipped, store_chunks, strict=True)
+        )
     with open_fits(
         fits_path, fsspec_kwargs=options, chunks=store_shards or store_chunks
     ) as hdul:
