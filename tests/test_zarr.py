@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -199,3 +200,84 @@ def test_dafits_open_matches_after_round_trip(
     with dafits.open(tmp_path / "r.fits") as hdul, fits.open(source) as reference:
         np.testing.assert_array_equal(hdul[0].data.compute(), reference[0].data)
         assert hdul[0].header["CTYPE1"] == reference[0].header["CTYPE1"]
+
+
+def layout_of(
+    n_freq: int, ny: int, nx: int, chunk_pixels: int, shard_bytes: int
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """The layout of a float32 (n_freq, ny, nx) cube with whole spectra."""
+    return dzarr.choose_store_layout(
+        (n_freq, ny, nx), "float32", chunk_pixels * n_freq * 4, shard_bytes, [0]
+    )
+
+
+def test_store_layout_squares_up_within_the_shard() -> None:
+    # Wide image: rows are capped by the shard, so the tile is as wide as the
+    # rest of the area allows rather than square.
+    chunks, _ = layout_of(1, 20000, 20000, 20000, 26 * 20000 * 4)
+    assert chunks == (1, 26, 741)
+    # Narrow image: the shard is deeper than the area needs, so the tile squares up.
+    chunks, _ = layout_of(1, 2000, 2000, 12000, 268 * 2000 * 4)
+    assert chunks == (1, 113, 106)
+    # Never wider than the image, and never smaller than a single pixel.
+    assert layout_of(1, 4, 3, 16, 4 * 3 * 4)[0] == (1, 4, 3)
+    assert layout_of(1, 100, 100, 1, 100 * 100 * 4)[0] == (1, 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("chunk_pixels", "band_rows", "nx"),
+    [(19533, 27, 19533), (12000, 268, 2000), (291, 11, 97)],
+)
+def test_store_layout_keeps_within_the_chunk_bytes(
+    chunk_pixels: int, band_rows: int, nx: int
+) -> None:
+    chunks, _ = layout_of(1, 50000, nx, chunk_pixels, band_rows * nx * 4)
+    assert chunks[1] * chunks[2] <= chunk_pixels
+
+
+def test_store_layout_spreads_the_width_evenly() -> None:
+    """A thin last tile is stored at full width, so it is waste."""
+    # 200 in 139-wide tiles would store 278 columns to hold 200
+    chunks, _ = layout_of(1, 10000, 200, 97 * 200, 2684 * 200 * 4)
+    assert (chunks[2], math.ceil(200 / chunks[2]) * chunks[2]) == (100, 200)
+    # The area the evening-up frees goes back into rows
+    assert chunks[1] * chunks[2] == 19400
+
+
+@pytest.mark.parametrize("n_freq", [36, 288])
+@pytest.mark.parametrize("ny", [64, 2048, 20000])
+@pytest.mark.parametrize("nx", [64, 1000, 40000])
+@pytest.mark.parametrize("chunk_mb", [0.25, 16, 256])
+def test_store_layout_is_legal_at_every_size(
+    n_freq: int, ny: int, nx: int, chunk_mb: float
+) -> None:
+    shard_bytes = 256 * 1024**2 // 3
+    chunks, shards = dzarr.choose_store_layout(
+        (1, n_freq, ny, nx), "float32", int(chunk_mb * 1024**2), shard_bytes, [1]
+    )
+    assert math.prod(chunks) * 4 <= max(chunk_mb * 1024**2, n_freq * 4)
+    assert all(shard % chunk == 0 for shard, chunk in zip(shards, chunks, strict=True))
+    assert shards[3] - nx < chunks[3], "shard pads the width by a whole tile"
+    # zarr refuses a shard that is not a whole number of chunks
+    zarr.create_array(
+        store={}, shape=(1, n_freq, ny, nx), chunks=chunks, shards=shards, dtype="f4"
+    )
+
+
+def test_store_layout_needs_an_image_plane() -> None:
+    with pytest.raises(ValueError, match="No image plane"):
+        dzarr.choose_store_layout((288, 1, 512), "float32", 1024, 1024, [0])
+
+
+def test_fits_to_zarr_writes_a_chosen_layout(tmp_path: Path) -> None:
+    values = values_of("float32", (8, 30, 40))
+    fits.PrimaryHDU(values, wcs_header(3)).writeto(tmp_path / "c.fits")
+    chunks, shards = dzarr.choose_store_layout(
+        values.shape, values.dtype, 8 * 50 * 4, 8 * 40 * 12 * 4, [0]
+    )
+    dzarr.fits_to_zarr(
+        tmp_path / "c.fits", tmp_path / "c.zarr", chunks=chunks, shards=shards
+    )
+    stored = zarr.open_array(tmp_path / "c.zarr")
+    assert (stored.chunks, stored.shards) == (chunks, shards)
+    np.testing.assert_array_equal(stored[:], values)

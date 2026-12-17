@@ -133,6 +133,21 @@ dafits.zarr.zarr_to_fits("cube.zarr", "back.fits")
 The header is kept in the store's `fits_header` attribute. `to_zarr` and
 `write_zarr_group` write dask arrays, a group in a single computation.
 
+`choose_store_layout` picks chunks and shards for a cube that will be read a
+region at a time: square tiles across the image of a given size, whole along
+axes such as frequency, in shards of whole rows that one task can hold:
+
+```python
+chunks, shards = dafits.zarr.choose_store_layout(
+    (288, 8000, 8000),
+    "float32",
+    chunk_bytes=64 * 1024**2,
+    shard_bytes=256 * 1024**2,
+    whole_axes=[0],
+)
+dafits.zarr.fits_to_zarr("cube.fits", "cube.zarr", chunks=chunks, shards=shards)
+```
+
 ## xarray
 
 ```python
