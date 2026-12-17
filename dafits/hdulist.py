@@ -686,6 +686,7 @@ def _gather(
 
     The arrays stay in the array graph. Handed to a `Delayed`, they would be
     optimized apart and renamed, so work shared with the rest would run twice.
+    Each array has its own indices, so there are no chunks to align.
     """
     pairs: list[object] = []
     start = 0
@@ -697,6 +698,7 @@ def _gather(
         (),
         *pairs,
         concatenate=True,
+        align_arrays=False,
         name=name,
         dtype=object,
         meta=np.empty((), dtype=object),

@@ -29,8 +29,8 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
-  "numpy>=2.0",
-  "astropy>=8.0.3",
+  "numpy>=1.24",
+  "astropy>=7.0",
   "dask[array]>=2025.5",
 ]
 
@@ -48,6 +48,9 @@ tables = [
 ]
 xarray = [
   "xarray>=2024.6",
+  # The WCS handling in dafits.xarray needs these; the rest of dafits does not
+  "astropy>=8.0.3",
+  "numpy>=2.0",
 ]
 all = [
   "dafits[zarr,remote,tables,xarray]",

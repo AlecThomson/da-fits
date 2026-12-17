@@ -115,6 +115,24 @@ def test_write_zarr_group_computes_shared_work_once(tmp_path: Path) -> None:
     assert no_header is None
 
 
+def test_write_zarr_group_of_mixed_shapes_stays_linear(tmp_path: Path) -> None:
+    """A cube and a map written together, without dask aligning their chunks.
+
+    Aligning them made dask warn of 81 * 81 blocks, an error under this suite's
+    filterwarnings, though the gather task only ever listed each block once.
+    """
+    cube = da.from_array(values_of("float32", (3, 9, 9)), chunks=(3, 1, 1))
+    peak = cube.max(axis=0)
+    written = dzarr.write_zarr_group(
+        tmp_path / "g.zarr", {"cube": cube, "peak": peak}, compute=False
+    )
+    assert written is not None
+    assert len(written.__dask_graph__()) < 10 * (cube.npartitions + peak.npartitions)
+    written.compute()
+    stored, _ = dzarr.read_zarr(tmp_path / "g.zarr", name="peak")
+    np.testing.assert_array_equal(stored.compute(), peak.compute())
+
+
 def test_read_zarr_reads_rm_lite_stores(tmp_path: Path) -> None:
     """A store made the way rm-lite makes them."""
     header = wcs_header(3)
@@ -147,6 +165,28 @@ def test_name_axes() -> None:
     assert _name_axes(None, 2) == ("axis2", "axis1")
     header = fits.Header({"CTYPE1": "FREQ", "CTYPE2": "FREQ"})
     assert _name_axes(header, 3) == ("axis3", "axis2", "axis1")
+
+
+def test_name_axes_of_squeezed_arrays() -> None:
+    """Length-1 axes dropped from the array are skipped, wherever they sit."""
+    header = wcs_header(4)  # RA, DEC, FREQ, STOKES
+    header.update({"NAXIS": 4, "NAXIS1": 8, "NAXIS2": 6, "NAXIS3": 5, "NAXIS4": 1})
+    assert _name_axes(header, 3) == ("freq", "dec", "ra")
+    header["CTYPE3"], header["CTYPE4"] = "STOKES", "FREQ"
+    header["NAXIS3"], header["NAXIS4"] = 1, 5
+    assert _name_axes(header, 3) == ("freq", "dec", "ra")
+    # Not a squeeze of this header: name the first axes, as for a full array
+    assert _name_axes(header, 2) == ("dec", "ra")
+
+
+def test_to_zarr_names_squeezed_dimensions(tmp_path: Path) -> None:
+    header = wcs_header(4)
+    header["CTYPE3"], header["CTYPE4"] = "STOKES", "FREQ"
+    header.update({"NAXIS": 4, "NAXIS1": 4, "NAXIS2": 3, "NAXIS3": 1, "NAXIS4": 2})
+    cube = da.zeros((2, 3, 4), dtype="f4")
+    dzarr.to_zarr(cube, tmp_path / "s.zarr", header=header)
+    names = zarr.open_array(tmp_path / "s.zarr").metadata.to_dict()["dimension_names"]
+    assert names == ("freq", "dec", "ra")
 
 
 def test_dafits_open_matches_after_round_trip(

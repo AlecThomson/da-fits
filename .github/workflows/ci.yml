@@ -65,9 +65,15 @@ jobs:
           slug: AlecThomson/da-fits
 
   lowest:
-    name: Check the lowest supported dependencies
+    name: Check the lowest supported dependencies (${{ matrix.extras }})
     runs-on: ubuntu-latest
     needs: [prek]
+    strategy:
+      fail-fast: false
+      matrix:
+        # The xarray extra raises the astropy and numpy floors, so the
+        # others are checked without it, at dafits' own floors
+        extras: ["zarr,remote,tables", "all"]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -82,7 +88,7 @@ jobs:
       - name: Install the lowest direct dependencies
         run: |
           uv venv
-          uv pip install --resolution lowest-direct ".[all]"
+          uv pip install --resolution lowest-direct ".[${{ matrix.extras }}]"
           uv pip install pytest pytest-xdist
 
       - name: Test package
