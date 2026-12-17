@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -278,8 +278,11 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "astropy" },
     { name = "dask", extra = ["dataframe"] },
     { name = "fsspec" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pandas" },
     { name = "pyarrow" },
     { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -296,6 +299,9 @@ tables = [
     { name = "pyarrow" },
 ]
 xarray = [
+    { name = "astropy" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "xarray", version = "2026.12.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
@@ -320,13 +326,17 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "astropy", specifier = ">=8.0.3" },
+    { name = "astropy", specifier = ">=7.0" },
+    { name = "astropy", marker = "extra == 'all'", specifier = ">=8.0.3" },
+    { name = "astropy", marker = "extra == 'xarray'", specifier = ">=8.0.3" },
     { name = "dask", extras = ["array"], specifier = ">=2025.5" },
     { name = "dask", extras = ["dataframe"], marker = "extra == 'all'", specifier = ">=2025.5" },
     { name = "dask", extras = ["dataframe"], marker = "extra == 'tables'", specifier = ">=2025.5" },
     { name = "fsspec", marker = "extra == 'all'", specifier = ">=2024.2" },
     { name = "fsspec", marker = "extra == 'remote'", specifier = ">=2024.2" },
-    { name = "numpy", specifier = ">=2.0" },
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "numpy", marker = "extra == 'all'", specifier = ">=2.0" },
+    { name = "numpy", marker = "extra == 'xarray'", specifier = ">=2.0" },
     { name = "pandas", marker = "extra == 'all'", specifier = ">=2.2.2" },
     { name = "pandas", marker = "extra == 'tables'", specifier = ">=2.2.2" },
     { name = "pyarrow", marker = "extra == 'all'", specifier = ">=16.1" },

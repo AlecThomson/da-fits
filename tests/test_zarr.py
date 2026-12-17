@@ -149,6 +149,28 @@ def test_name_axes() -> None:
     assert _name_axes(header, 3) == ("axis3", "axis2", "axis1")
 
 
+def test_name_axes_of_squeezed_arrays() -> None:
+    """Length-1 axes dropped from the array are skipped, wherever they sit."""
+    header = wcs_header(4)  # RA, DEC, FREQ, STOKES
+    header.update({"NAXIS": 4, "NAXIS1": 8, "NAXIS2": 6, "NAXIS3": 5, "NAXIS4": 1})
+    assert _name_axes(header, 3) == ("freq", "dec", "ra")
+    header["CTYPE3"], header["CTYPE4"] = "STOKES", "FREQ"
+    header["NAXIS3"], header["NAXIS4"] = 1, 5
+    assert _name_axes(header, 3) == ("freq", "dec", "ra")
+    # Not a squeeze of this header: name the first axes, as for a full array
+    assert _name_axes(header, 2) == ("dec", "ra")
+
+
+def test_to_zarr_names_squeezed_dimensions(tmp_path: Path) -> None:
+    header = wcs_header(4)
+    header["CTYPE3"], header["CTYPE4"] = "STOKES", "FREQ"
+    header.update({"NAXIS": 4, "NAXIS1": 4, "NAXIS2": 3, "NAXIS3": 1, "NAXIS4": 2})
+    cube = da.zeros((2, 3, 4), dtype="f4")
+    dzarr.to_zarr(cube, tmp_path / "s.zarr", header=header)
+    names = zarr.open_array(tmp_path / "s.zarr").metadata.to_dict()["dimension_names"]
+    assert names == ("freq", "dec", "ra")
+
+
 def test_dafits_open_matches_after_round_trip(
     tmp_path: Path, write_fits: Callable[..., Path]
 ) -> None:

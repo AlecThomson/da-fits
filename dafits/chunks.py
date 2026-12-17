@@ -66,13 +66,19 @@ def _ctype_name(header: fits.Header | None, fits_axis: int) -> str:
 def _name_axes(header: fits.Header | None, ndim: int) -> tuple[str, ...]:
     """Name each numpy axis from its CTYPE, as dimension names.
 
-    Axes without a CTYPE, or sharing a name, are named "axisN" after their
-    FITS axis number.
+    An array with fewer axes than the header, its length-1 axes squeezed out,
+    is named from the header's other axes. Axes without a CTYPE, or sharing a
+    name, are named "axisN" after their FITS axis number.
     """
-    found = [_ctype_name(header, ndim - axis) for axis in range(ndim)]
+    fits_axes = list(range(ndim, 0, -1))
+    naxis = int(header.get("NAXIS", ndim)) if header is not None else ndim
+    if header is not None and naxis > ndim:
+        kept = [a for a in range(naxis, 0, -1) if header.get(f"NAXIS{a}") != 1]
+        fits_axes = kept if len(kept) == ndim else fits_axes
+    found = [_ctype_name(header, axis) for axis in fits_axes]
     return tuple(
-        name if name and found.count(name) == 1 else f"axis{ndim - axis}"
-        for axis, name in enumerate(found)
+        name if name and found.count(name) == 1 else f"axis{axis}"
+        for axis, name in zip(fits_axes, found, strict=True)
     )
 
 
