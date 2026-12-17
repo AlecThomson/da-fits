@@ -36,12 +36,36 @@ chunks it covers. In a FITS file, a block narrower than the image is
 scattered across the file, one run per row. The store's dimension names come
 from the CTYPEs.
 
+## Chunks and shards
+
+A store of many small chunks makes many small files. Shards group chunks into
+one file each, so a store can have chunks small enough to read a small region
+cheaply, without a file per chunk. `choose_store_layout` picks both for a cube
+that will be read a region at a time: square tiles across the image, of
+`chunk_bytes`, whole along the axes named in `whole_axes`, in shards that are
+bands of whole rows of at most `shard_bytes`:
+
+```{code-cell} python
+chunks, shards = dafits.zarr.choose_store_layout(
+    values.shape, values.dtype, chunk_bytes=128 * 1024, shard_bytes=1024**2, whole_axes=[0]
+)
+dafits.zarr.fits_to_zarr(tmp / "cube.fits", tmp / "tiled.zarr", chunks=chunks, shards=shards)
+chunks, shards
+```
+
+Each chunk here holds every channel of a 32 x 32 tile, and each shard two rows
+of tiles. Each task of the conversion writes one shard.
+
+## Back to FITS
+
 `zarr_to_fits` goes the other way:
 
 ```{code-cell} python
 dafits.zarr.zarr_to_fits(tmp / "cube.zarr", tmp / "back.fits")
 np.array_equal(fits.getdata(tmp / "back.fits"), values)
 ```
+
+## Writing dask arrays
 
 `to_zarr` writes a dask array, and `write_zarr_group` writes several into one
 group in a single computation, so work they share runs once:
