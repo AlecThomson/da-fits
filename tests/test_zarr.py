@@ -115,6 +115,24 @@ def test_write_zarr_group_computes_shared_work_once(tmp_path: Path) -> None:
     assert no_header is None
 
 
+def test_write_zarr_group_of_mixed_shapes_stays_linear(tmp_path: Path) -> None:
+    """A cube and a map written together, without dask aligning their chunks.
+
+    Aligning them made dask warn of 81 * 81 blocks, an error under this suite's
+    filterwarnings, though the gather task only ever listed each block once.
+    """
+    cube = da.from_array(values_of("float32", (3, 9, 9)), chunks=(3, 1, 1))
+    peak = cube.max(axis=0)
+    written = dzarr.write_zarr_group(
+        tmp_path / "g.zarr", {"cube": cube, "peak": peak}, compute=False
+    )
+    assert written is not None
+    assert len(written.__dask_graph__()) < 10 * (cube.npartitions + peak.npartitions)
+    written.compute()
+    stored, _ = dzarr.read_zarr(tmp_path / "g.zarr", name="peak")
+    np.testing.assert_array_equal(stored.compute(), peak.compute())
+
+
 def test_read_zarr_reads_rm_lite_stores(tmp_path: Path) -> None:
     """A store made the way rm-lite makes them."""
     header = wcs_header(3)
