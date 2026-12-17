@@ -31,10 +31,10 @@ Optional extras: `dafits[zarr]`, `dafits[remote]` (fsspec URLs),
 `dafits[tables]` (binary tables as dask DataFrames), `dafits[xarray]`, or
 `dafits[all]`.
 
-The [documentation](https://dafits.readthedocs.io) covers reading, writing
+The [documentation](https://da-fits.readthedocs.io) covers reading, writing
 (tile compression included), the building blocks in `dafits.core`, zarr,
 xarray and tables, and
-[upgrading from 2.x](https://dafits.readthedocs.io/en/latest/guide/upgrading.html).
+[upgrading from 2.x](https://da-fits.readthedocs.io/en/latest/guide/upgrading.html).
 
 ## Development
 

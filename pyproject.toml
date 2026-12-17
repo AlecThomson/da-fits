@@ -82,7 +82,7 @@ docs = [
 
 [project.urls]
 Homepage = "https://github.com/AlecThomson/da-fits"
-Documentation = "https://dafits.readthedocs.io"
+Documentation = "https://da-fits.readthedocs.io"
 "Bug Tracker" = "https://github.com/AlecThomson/da-fits/issues"
 Discussions = "https://github.com/AlecThomson/da-fits/discussions"
 Changelog = "https://github.com/AlecThomson/da-fits/releases"
