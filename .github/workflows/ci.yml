@@ -17,50 +17,73 @@ env:
   FORCE_COLOR: 3
 
 jobs:
-  pre-commit:
+  prek:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      # The mypy and ty hooks run through uv
+      - uses: astral-sh/setup-uv@v7
         with:
-          python-version: "3.x"
-      - uses: pre-commit/action@v3.0.1
+          enable-cache: true
+          python-version: "3.13"
+      - uses: j178/prek-action@v2
         with:
-          extra_args: --hook-stage manual --all-files
+          extra-args: --hook-stage manual --all-files
 
   checks:
     name: Check Python ${{ matrix.python-version }} on ${{ matrix.runs-on }}
     runs-on: ${{ matrix.runs-on }}
-    needs: [pre-commit]
+    needs: [prek]
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
         runs-on: [ubuntu-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v7
         with:
+          enable-cache: true
           python-version: ${{ matrix.python-version }}
-          allow-prereleases: true
-
-      - name: Install package
-        run:
-          python -m pip install uv && uv pip install .[dev] --system
 
       - name: Test package
         run: >-
-          python -m pytest -ra --cov=dafits --cov-report=xml --cov-report=term
-          --durations=20
+          uv run pytest -ra -n auto --cov=dafits --cov-report=xml
+          --cov-report=term --durations=20
 
-      - name: Upload coverage report
-        uses: codecov/codecov-action@v5.4.0
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          slug: AlecThomson/da-fits
+
+  lowest:
+    name: Check the lowest supported dependencies
+    runs-on: ubuntu-latest
+    needs: [prek]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.11"
+
+      # Only dafits' own dependencies at their lowest: the dev tools stay
+      # current, or the resolver reaches for releases that predate Python 3
+      - name: Install the lowest direct dependencies
+        run: |
+          uv venv
+          uv pip install --resolution lowest-direct ".[all]"
+          uv pip install pytest pytest-xdist
+
+      - name: Test package
+        run: .venv/bin/python -m pytest -ra -n auto

@@ -8,40 +8,63 @@ name = "dafits"
 authors = [
   { name = "Alec Thomson", email = "alec.thomson@csiro.au" },
 ]
-description = "A package to produce produce FITS cubes."
+description = "Chunked, out-of-core FITS image I/O for dask arrays."
 readme = "README.md"
 license.file = "LICENSE"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 classifiers = [
-  "Development Status :: 1 - Planning",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Science/Research",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: BSD License",
+  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
   "Programming Language :: Python",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.9",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
-  "Topic :: Scientific/Engineering",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Astronomy",
   "Typing :: Typed",
 ]
 dynamic = ["version"]
 dependencies = [
-  "astropy>=6",
-  "dask",
-  "distributed"
+  "numpy>=2.0",
+  "astropy>=8.0.3",
+  "dask[array]>=2025.5",
 ]
 
 [project.optional-dependencies]
+zarr = [
+  "zarr>=3",
+]
+remote = [
+  "fsspec>=2024.2",
+]
+tables = [
+  "dask[dataframe]>=2025.5",
+  "pandas>=2.2.2",
+  "pyarrow>=16.1",
+]
+xarray = [
+  "xarray>=2024.6",
+]
+all = [
+  "dafits[zarr,remote,tables,xarray]",
+]
+
+[dependency-groups]
 dev = [
-  "pytest >=6",
-  "pytest-cov >=3",
+  "dafits[all]",
+  "distributed",
+  "xradio>=1.4; python_version<'3.15'",
+  "pytest>=6",
+  "pytest-cov>=3",
+  "pytest-xdist",
   "ruff",
-  "pre-commit",
-  "pytest-cov"
+  "mypy",
+  "ty",
+  "prek",
 ]
 
 [project.urls]
@@ -54,12 +77,17 @@ Changelog = "https://github.com/AlecThomson/da-fits/releases"
 version.source = "vcs"
 build.hooks.vcs.version-file = "dafits/_version.py"
 
-[tool.hatch.envs.default]
-features = ["test"]
-scripts.test = "pytest {args}"
+# Metadata 2.4: twine 6.2, which build-and-inspect-python-package pins,
+# rejects the 2.5 that hatchling writes by default. Drop once it moves on.
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
 
 [tool.hatch.build.targets.wheel]
 packages = ["dafits"]
+core-metadata-version = "2.4"
+
+[project.entry-points."xarray.backends"]
+dafits = "dafits.xarray:DafitsBackendEntrypoint"
 
 [tool.pytest.ini_options]
 minversion = "6.0"
@@ -67,6 +95,9 @@ addopts = ["-ra", "--showlocals", "--strict-markers", "--strict-config"]
 xfail_strict = true
 filterwarnings = [
   "error",
+  # distributed's LocalCluster leaves these behind on teardown, outside our control
+  "ignore::ResourceWarning",
+  "ignore:Port .* is already in use:UserWarning",
 ]
 log_cli_level = "INFO"
 testpaths = [
@@ -75,7 +106,7 @@ testpaths = [
 
 
 [tool.coverage]
-run.source = ["daf-its"]
+run.source = ["dafits"]
 report.exclude_also = [
   '\.\.\.',
   'if typing.TYPE_CHECKING:',
@@ -83,7 +114,8 @@ report.exclude_also = [
 
 [tool.mypy]
 files = ["dafits", "tests"]
-python_version = "3.10"
+# No python_version: numpy>=2.5 stubs use PEP 695 `type` statements, which
+# mypy refuses to parse for 3.11. ty checks against the 3.11 floor instead.
 warn_unused_configs = true
 strict = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
@@ -97,8 +129,36 @@ disallow_untyped_defs = true
 disallow_incomplete_defs = true
 
 [[tool.mypy.overrides]]
-module = "astropy.*"
+module = [
+  "astropy.*",
+  "cloudpickle.*",
+  "distributed.*",
+  "fsspec.*",
+  "pandas.*",
+  "pyarrow.*",
+  "xradio.*",
+]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# zarr's installed source uses PEP 695 generic syntax, unparsable under
+# python_version = "3.11".
+module = ["zarr.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+# dask's public API is largely untyped.
+module = ["dafits.chunks", "dafits.hdulist", "dafits.mirror", "dafits.tables",
+  "dafits.xarray", "dafits.zarr", "tests.*"]
+disallow_untyped_calls = false
+warn_return_any = false
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.src]
+include = ["dafits", "tests"]
 
 [tool.ruff]
 src = ["dafits", "tests"]
@@ -136,4 +196,6 @@ isort.required-imports = ["from __future__ import annotations"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["T20"]
-"noxfile.py" = ["T20"]
+
+[tool.codespell]
+skip = "uv.lock"
