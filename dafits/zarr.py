@@ -8,7 +8,6 @@ between. A store written here carries the FITS header as a string in its
 
 from __future__ import annotations
 
-import math
 import os
 import warnings
 from collections.abc import Mapping, Sequence
@@ -23,7 +22,7 @@ from numpy.typing import DTypeLike
 import zarr
 from dafits.chunks import AxisName, ChunkSpec, _name_axes, _normalize_chunk_spec
 from dafits.core import Ext
-from dafits.hdulist import _store_blocks
+from dafits.hdulist import _check_known_shape, _store_blocks
 from dafits.mirror import open as open_fits
 from dafits.mirror import writeto
 
@@ -92,9 +91,7 @@ def _prepare_source(
     Returns:
         tuple[da.Array, tuple[int, ...]]: The array to store, and its zarr chunks.
     """
-    if any(math.isnan(size) for size in array.shape):
-        msg = "Dask arrays of unknown shape cannot be written: call compute_chunk_sizes() first"
-        raise ValueError(msg)
+    _check_known_shape(array)
     store_chunks = chunks or tuple(max(1, *axis) for axis in array.chunks)
     unit = shards or store_chunks
     aligned = all(

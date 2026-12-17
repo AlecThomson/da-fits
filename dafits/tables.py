@@ -41,6 +41,7 @@ from dafits.core import (
     _check_appendable,
     _is_remote,
     _is_structural,
+    _local_path,
     _open_file,
     _pad_to_blocks,
     _read_into,
@@ -732,10 +733,7 @@ def _write_partition(
 
 def _check_can_write(path: str, overwrite: bool, append: bool) -> Path:
     """The local file a table is written to, refusing what cannot be written."""
-    if _is_remote(path):
-        msg = f"Writing to remote files is not supported: {path}"
-        raise NotImplementedError(msg)
-    final = Path(_strip_file_scheme(path))
+    final = _local_path(path)
     if final.exists() and not (overwrite or append):
         msg = (
             f"File {str(final)!r} already exists. If you mean to replace it then "

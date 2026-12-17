@@ -26,7 +26,7 @@ Optional extras: `dafits[zarr]`, `dafits[remote]` (fsspec URLs),
 
 - `writeto(filename, data, header, output_verify, overwrite, ...)` follows
   astropy, so `overwrite` is no longer the fourth argument: write
-  `overwrite=True`. A `True` there fails, as astropy's `output_verify`.
+  `overwrite=True`. A `True` there is taken as astropy's `output_verify`, and fails.
 - `getdata` chunks with `"auto"` (see `dafits.chunks.choose_chunks`) rather
   than a plane per chunk. Pass `chunks=` for the old layout.
 - `dafits.io` and `init_fits_image` are gone: use `dafits.writeto`, or
@@ -147,7 +147,7 @@ Dimensions are named from the CTYPEs (`ra`, `dec`, `freq`, ...). Axes with a
 world coordinate of their own get it as a coordinate, and every axis gets a
 pixel coordinate (`ra_pixel`, ...) that follows the data as you select.
 `to_fits` uses it to move the WCS, with astropy, so a cropped, strided, flipped
-or binned image keeps a correct one, whatever its axes measure:
+or binned image keeps a correct one:
 
 - `isel(freq=3)` is written with a length-1 axis, so it keeps its frequency.
 - If you change a linear coordinate, such as `freq`, your values are written.

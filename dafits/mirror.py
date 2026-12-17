@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
-import operator
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import IO, Literal, SupportsIndex, TypeAlias, cast, overload
+from typing import IO, Literal, TypeAlias, overload
 
 import dask.array as da
 import numpy as np
@@ -36,47 +35,6 @@ HDUData: TypeAlias = da.Array | NDArray[np.generic]
 """Data of an HDU: a dask array for an image, astropy's own for a table"""
 
 
-def _fancy_axis(
-    item: object, size: int
-) -> tuple[slice, int | slice | NDArray[np.intp]]:
-    """The bounding slice an index item reads, and its index within that slice."""
-    if isinstance(item, slice):
-        return item, slice(None)
-    if isinstance(item, (list, np.ndarray)):
-        values = np.asarray(item)
-        positions = (
-            np.flatnonzero(values) if values.dtype == np.bool_ else values % size
-        )
-        if not positions.size:
-            return slice(0, 0), positions
-        low, high = int(np.min(positions)), int(np.max(positions)) + 1
-        return slice(low, high), positions - low
-    if isinstance(item, SupportsIndex):
-        position = operator.index(item) % size
-        return slice(position, position + 1), 0
-    msg = f"Cannot index a FITS image with {item!r}"
-    raise TypeError(msg)
-
-
-def _read_fancy_region(
-    location: DataLocation, key: tuple[object, ...]
-) -> NDArray[np.generic]:
-    """Read a region whose index holds integer or boolean arrays.
-
-    The bounding box of the index is read, then indexed in memory, so a mix
-    of arrays and ints follows numpy's rules, as dask expects of its reader.
-    """
-    if Ellipsis in key:
-        at = key.index(Ellipsis)
-        key = key[:at] + (slice(None),) * (location.ndim - len(key) + 1) + key[at + 1 :]
-    key = key + (slice(None),) * (location.ndim - len(key))
-    axes = [
-        _fancy_axis(item, size) for item, size in zip(key, location.shape, strict=True)
-    ]
-    box = tuple(bounds for bounds, _ in axes)
-    return read_region(location, box)[tuple(within for _, within in axes)]
-
-
 @dataclasses.dataclass(frozen=True)
 class _RegionReader:
     """An image on disk that dask slices like an array, reading only what is asked.
@@ -102,13 +60,8 @@ class _RegionReader:
         """Dtype of its values."""
         return np.dtype(self.location.dtype)
 
-    @property
-    def ndim(self) -> int:
-        """Number of axes."""
-        return self.location.ndim
-
-    def __getitem__(self, index: object) -> NDArray[np.generic]:
-        """Read a region, for any index dask passes: ints, slices and arrays."""
+    def __getitem__(self, index: Index) -> NDArray[np.generic]:
+        """Read the region dask asks for, given by ints and slices."""
         found = _fingerprint_file(
             self.location.path, dict(self.location.storage_options)
         )
@@ -118,11 +71,7 @@ class _RegionReader:
                 "data may have moved: open it again"
             )
             raise OSError(msg)
-        key = index if isinstance(index, tuple) else (index,)
-        if any(isinstance(item, (list, np.ndarray)) for item in key):
-            return _read_fancy_region(self.location, key)
-        # Without arrays, dask passes only ints, slices and Ellipsis
-        return read_region(self.location, cast("Index", index))
+        return read_region(self.location, index)
 
 
 def _build_dask_array(
@@ -132,9 +81,7 @@ def _build_dask_array(
 
     Each task carries only the location and its bounds, never data, so the
     graph is small to build, pickle and send to a cluster. Task names come
-    from the file's identity (inode, size and modification time, or the
-    remote equivalents), so two reads of an unchanged file share their tasks,
-    and a rewritten file gets new ones.
+    from the file's fingerprint, so a rewritten file gets new ones.
     """
     identity = _fingerprint_file(location.path, dict(location.storage_options))
     # fancy=False would stop dask fusing slices into the read: its slice

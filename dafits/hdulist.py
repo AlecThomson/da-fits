@@ -36,11 +36,10 @@ from dafits.core import (
     FitsTarget,
     ImageHDUType,
     _check_appendable,
-    _is_remote,
+    _local_path,
     _make_location,
     _pad_to_blocks,
     _reserve_hdu,
-    _strip_file_scheme,
     build_image_header,
     lock_codec,
     write_region,
@@ -109,9 +108,6 @@ def _element_bytes(code: str) -> int:
     """Bytes per element of a FITS binary table type code."""
     sizes = {"B": 1, "L": 1, "A": 1, "X": 1, "I": 2, "J": 4, "E": 4, "K": 8, "D": 8}
     sizes |= {"C": 8, "M": 16}
-    if code not in sizes:
-        msg = f"Unknown FITS column type {code!r}"
-        raise ValueError(msg)
     return sizes[code]
 
 
@@ -122,11 +118,7 @@ def _read_table_column(header: fits.Header, index: int) -> _TableColumn:
     if heap:
         return _TableColumn(name, heap=True, code=heap.group(1))
     dtypes = {"B": "u1", "I": ">i2", "J": ">i4", "K": ">i8", "E": ">f4", "D": ">f8"}
-    fixed = re.match(r"^1?([A-Z])$", form)
-    if not fixed or fixed.group(1) not in dtypes:
-        msg = f"Unexpected TFORM{index} {form!r} in a compressed image table"
-        raise ValueError(msg)
-    return _TableColumn(name, heap=False, code=dtypes[fixed.group(1)])
+    return _TableColumn(name, heap=False, code=dtypes[form.lstrip("1")])
 
 
 def _read_table_columns(header: fits.Header) -> tuple[_TableColumn, ...]:
@@ -286,11 +278,10 @@ def _choose_tile_chunks(
     if _is_tile_ordered(chunks, tile_shape):
         return chunks
     blocks = [max(axis) for axis in chunks]
-    split = max((a for a, size in enumerate(blocks) if size < shape[a]), default=-1)
+    split = max(a for a, size in enumerate(blocks) if size < shape[a])
     sizes = list(tile_shape[:split]) + list(shape[split:])
-    if split >= 0:
-        tile = tile_shape[split]
-        sizes[split] = min(shape[split], max(1, round(blocks[split] / tile)) * tile)
+    tile = tile_shape[split]
+    sizes[split] = min(shape[split], max(1, round(blocks[split] / tile)) * tile)
     if 2 * math.prod(sizes) < math.prod(blocks):
         return choose_chunks(shape, dtype, tile_shape=tile_shape)
     return tuple(sizes)
@@ -385,16 +376,6 @@ def _build_table_rows(
     return rows, max_counts, int(flat.sum())
 
 
-def _check_runs_in_order(runs: Sequence[_TileRun], first_heap: str) -> None:
-    """Raise unless runs, in order, cover every table row once."""
-    row = 0
-    for run in runs:
-        if run.first_row != row:
-            msg = f"Tiles from row {run.first_row} follow row {row - 1}"
-            raise RuntimeError(msg)
-        row += len(run.lengths[first_heap])
-
-
 def _write_compressed_hdu(
     file: IO[bytes], template: _TableTemplate, runs: Sequence[_TileRun]
 ) -> int:
@@ -403,12 +384,7 @@ def _write_compressed_hdu(
     Each run's spill file is deleted once copied. Returns the bytes written, a
     whole number of FITS blocks.
     """
-    first_heap = next((c.name for c in template.columns if c.heap), None)
-    if first_heap is None:
-        msg = "A compressed image table has no heap column"
-        raise ValueError(msg)
     ordered = sorted(runs, key=lambda run: run.first_row)
-    _check_runs_in_order(ordered, first_heap)
     rows, max_counts, heap_size = _build_table_rows(template, ordered)
     header = _build_table_header(template, len(rows), max_counts, heap_size)
     start = file.tell()
@@ -499,15 +475,12 @@ def _compress_block_in_task(
     columns: tuple[_TableColumn, ...],
     spill_dir: str,
     index: int,
-    block_info: Mapping[object, Mapping[str, object]] | None = None,
+    block_info: Mapping[object, Mapping[str, object]],
 ) -> NDArray[np.object_]:
     """Compress one block of a dask image, as a map_blocks task.
 
     Returns an object array holding the block's _TileRun.
     """
-    if block_info is None:
-        msg = "_compress_block_in_task needs the block_info map_blocks passes"
-        raise ValueError(msg)
     bounds = cast("list[tuple[int, int]]", block_info[0]["array-location"])
     number = "-".join(
         str(n) for n in cast("tuple[int, ...]", block_info[0]["chunk-location"])
@@ -624,7 +597,7 @@ def _write_compressed_at(
     """Write a compressed image at an offset of a file, returning the offset after it."""
     with path.open("r+b") as file:
         file.seek(offset)
-        return offset + _write_compressed_hdu(file, template, list(runs))
+        return offset + _write_compressed_hdu(file, template, runs)
 
 
 def _lay_out_image(
@@ -719,12 +692,9 @@ def _gather(
 def _store_block(
     block: NDArray[np.generic],
     target: object,
-    block_info: Mapping[object, Mapping[str, object]] | None = None,
+    block_info: Mapping[object, Mapping[str, object]],
 ) -> NDArray[np.bool_]:
     """Write one block into its region of a target, as a map_blocks task."""
-    if block_info is None:
-        msg = "_store_block needs the block_info map_blocks passes"
-        raise ValueError(msg)
     bounds = cast("list[tuple[int, int]]", block_info[0]["array-location"])
     region = tuple(slice(start, stop) for start, stop in bounds)
     # FitsTarget and zarr arrays both take numpy-style assignment
@@ -840,22 +810,11 @@ def _write_hdus(
     except BaseException:
         shutil.rmtree(spill_dir, ignore_errors=True)
         raise
-    finally:
-        if compute:
-            shutil.rmtree(spill_dir, ignore_errors=True)
 
 
 def _rename_into_place(_stored: object, partial: str, final: str) -> None:
     """Move a finished file into place, after the writes it depends on."""
     Path(partial).replace(final)
-
-
-def _local_path(path: str | os.PathLike[str]) -> Path:
-    """A path dafits can write to, refusing URLs."""
-    if _is_remote(os.fspath(path)):
-        msg = f"Writing to remote files is not supported: {path}"
-        raise NotImplementedError(msg)
-    return Path(_strip_file_scheme(os.fspath(path)))
 
 
 def _write_new_file(

@@ -13,6 +13,7 @@ import importlib
 import io
 import math
 import operator
+import os
 import re
 import threading
 import warnings
@@ -51,6 +52,14 @@ def _is_remote(path: str) -> bool:
 def _strip_file_scheme(path: str) -> str:
     """A local path with any file:// prefix removed."""
     return path.removeprefix("file://")
+
+
+def _local_path(path: str | os.PathLike[str]) -> Path:
+    """A path dafits can write to, refusing URLs."""
+    if _is_remote(os.fspath(path)):
+        msg = f"Writing to remote files is not supported: {path}"
+        raise NotImplementedError(msg)
+    return Path(_strip_file_scheme(os.fspath(path)))
 
 
 def _choose_max_gap(path: str) -> int:
@@ -506,8 +515,11 @@ def build_image_header(
     """
     _, bitpix, bzero = _choose_storage(np.dtype(dtype))
     first = ("SIMPLE", True) if primary else ("XTENSION", "IMAGE")
-    cards: list[tuple[str, bool | int | str]] = [first, ("BITPIX", bitpix)]
-    cards += [("NAXIS", len(shape))]
+    cards: list[tuple[str, bool | int | str]] = [
+        first,
+        ("BITPIX", bitpix),
+        ("NAXIS", len(shape)),
+    ]
     cards += [(f"NAXIS{axis}", size) for axis, size in enumerate(reversed(shape), 1)]
     cards += [("EXTEND", True)] if primary else [("PCOUNT", 0), ("GCOUNT", 1)]
     if bzero:
@@ -656,12 +668,7 @@ def append_image(
             neither the arguments nor the header give a shape and dtype.
     """
     file = Path(_strip_file_scheme(str(path)))
-    end = file.stat().st_size
-    if end % 2880:
-        msg = f"{file} is {end} bytes, not a whole number of 2880-byte FITS blocks"
-        raise ValueError(msg)
-    with fits.open(file, memmap=False, lazy_load_hdus=False) as hdul:
-        ext = len(hdul)
+    end, ext = _check_appendable(file)
     return _add_image(file, ext, end, header, shape, dtype)
 
 
@@ -799,7 +806,7 @@ def _merge_runs(runs: _Runs, max_gap: int, max_span: int) -> list[tuple[int, int
     new_group = np.concatenate(([True], gaps > max_gap))
     group = np.cumsum(new_group) - 1
     group_start = offsets[np.flatnonzero(new_group)][group]
-    piece = (offsets - group_start) // max(max_span, 1)
+    piece = (offsets - group_start) // max_span
     breaks = np.flatnonzero(
         np.concatenate(([True], (np.diff(group) != 0) | (np.diff(piece) != 0)))
     )
@@ -941,7 +948,7 @@ def read_region(
     gaps up to `max_gap` are read through and dropped. A step that skips more
     than `max_gap` between the values it keeps reads them one at a time
     instead. Data that are scaled or tile-compressed, or in a gzip, bzip2 or
-    zip file, are read through astropy instead.
+    zip file, are read through astropy.
 
     Args:
         location (DataLocation): Where the data lie, from `locate`.
@@ -965,7 +972,7 @@ def read_region(
     box = _find_box(items, location.shape)
     gap = _choose_max_gap(location.path) if max_gap is None else max_gap
     axis = _find_wide_step(location, items, gap)
-    if axis is not None and box.result_shape and 0 not in box.result_shape:
+    if axis is not None and 0 not in box.result_shape:
         return _read_step_by_step(location, items, axis, gap, max_span)
     out = np.empty(box.shape, dtype=location.stored)
     if out.size:
