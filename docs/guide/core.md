@@ -54,6 +54,30 @@ Bytes up to `max_gap` apart are read in one go and the gap dropped, so a
 strided read of nearby values costs one read rather than many. Scaled or
 tile-compressed data, and gzip, bzip2 or zip files, are read through astropy.
 
+`FitsTarget` lets `dask.array.store` write into a file laid out this way,
+each task writing its own block. Use `lock=False`: no two blocks share bytes.
+
+```{code-cell} python
+import dask.array as da
+
+from dafits.core import FitsTarget
+
+stack = da.ones((16, 400, 400), chunks=(4, 400, 400), dtype=np.float32)
+location = create(tmp / "stack.fits", header, shape=stack.shape, dtype=stack.dtype)
+da.store(stack, FitsTarget(location), lock=False)
+float(fits.getdata(tmp / "stack.fits").sum())
+```
+
+`append_image` adds an image extension to an existing file in the same way,
+its data left to fill:
+
+```{code-cell} python
+from dafits.core import append_image
+
+weights = append_image(tmp / "mosaic.fits", shape=(400, 400), dtype="float32")
+write_region(weights, (slice(None), slice(None)), np.full((400, 400), 0.5, np.float32))
+```
+
 The file stays a normal FITS file throughout, so astropy can add to it, for
 example a table of beams after the image:
 

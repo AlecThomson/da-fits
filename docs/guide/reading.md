@@ -2,6 +2,8 @@
 file_format: mystnb
 kernelspec:
   name: python3
+mystnb:
+  execution_timeout: 300
 ---
 
 # Reading
@@ -65,7 +67,18 @@ whole_spectra.chunksize, tiles.chunksize
 ```
 
 `dafits.chunks.choose_chunks` gives the same default for a shape you have not
-opened yet, so you can plan a computation's chunks before reading.
+opened yet, so you can plan a computation's chunks before reading. For a cube
+of 288 channels of 8000 x 8000 pixels, in blocks of 64 MiB:
+
+```{code-cell} python
+from dafits.chunks import choose_chunks
+
+shape, block = (288, 8000, 8000), 64 * 1024**2
+choose_chunks(shape, "float32", block), choose_chunks(shape, "float32", block, whole_axes=[0])
+```
+
+The first is a run of whole rows of one plane. The second keeps every
+channel, so a block is 7 rows of each plane: 288 runs of bytes.
 
 ## Reading part of a block
 
@@ -80,5 +93,19 @@ spectrum[:4]
 ## Remote files
 
 Paths that are URLs (`s3://`, `gs://`, `https://`, ...) are read through
-fsspec, with the `remote` extra. Pass credentials and other options as
-`fsspec_kwargs`.
+fsspec, with the `remote` extra and the filesystem's own package, such as
+`s3fs`. Pass credentials and other options as `fsspec_kwargs`.
+
+This is the Hubble image the astropy documentation reads from Amazon S3, 224 MB
+in all:
+
+```{code-cell} python
+:tags: [raises-exception]
+
+url = "s3://stpubdata/hst/public/j8pu/j8pu0y010/j8pu0y010_drc.fits"
+with dafits.open(url, fsspec_kwargs={"anon": True}) as hdul:
+    science = hdul["SCI"].data
+science.shape, science[1000:1004, 2000:2004].compute()
+```
+
+Opening it reads the headers. The cutout reads only the four rows it crosses.

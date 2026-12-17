@@ -69,9 +69,20 @@ dev = [
   "ty",
   "prek",
 ]
+docs = [
+  "dafits[all]",
+  "sphinx>=8",
+  "myst-nb>=1.2",
+  "furo",
+  "sphinx-autoapi>=3.4",
+  "sphinx-copybutton",
+  "s3fs",
+  "ipykernel",
+]
 
 [project.urls]
 Homepage = "https://github.com/AlecThomson/da-fits"
+Documentation = "https://dafits.readthedocs.io"
 "Bug Tracker" = "https://github.com/AlecThomson/da-fits/issues"
 Discussions = "https://github.com/AlecThomson/da-fits/discussions"
 Changelog = "https://github.com/AlecThomson/da-fits/releases"
