@@ -90,9 +90,10 @@ def _open_file(
         msg = f"Writing to remote files is not supported: {path}"
         raise NotImplementedError(msg)
     # No read-ahead cache: reads are already planned and merged, and a cache
-    # would fetch bytes no one asked for.
-    options = dict(storage_options or {})
-    with _import_fsspec().open(path, mode, cache_type="none", **options) as file:
+    # would fetch bytes no one asked for. It is the file's option, kept off the
+    # filesystem: s3fs passes options it does not know on to its client.
+    fs, fs_path = _import_fsspec().core.url_to_fs(path, **dict(storage_options or {}))
+    with fs.open(fs_path, mode, cache_type="none") as file:
         yield file
 
 

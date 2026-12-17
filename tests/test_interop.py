@@ -89,6 +89,30 @@ def test_open_reads_through_fsspec(
         np.testing.assert_array_equal(hdul[0].data[1:3, 5:].compute(), values[1:3, 5:])
 
 
+def test_open_reads_through_a_filesystem_strict_about_options(
+    memory_url: tuple[str, np.ndarray[Any, Any]],
+) -> None:
+    """s3fs refuses options it does not know, so a file's options stay off it."""
+    fsspec = pytest.importorskip("fsspec")
+
+    class StrictMemoryFileSystem(type(fsspec.filesystem("memory"))):  # type: ignore[misc]
+        protocol = "strictmem"
+
+        def __init__(self, anon: bool = False) -> None:
+            super().__init__()
+            self.anon = anon
+
+        @classmethod
+        def _strip_protocol(cls, path: str) -> str:
+            return str(super()._strip_protocol(path.removeprefix("strictmem://")))
+
+    fsspec.register_implementation("strictmem", StrictMemoryFileSystem, clobber=True)
+    url, values = memory_url
+    url = url.replace("memory://", "strictmem://")
+    with dafits.open(url, fsspec_kwargs={"anon": True}, chunks=(1, 7, 30)) as hdul:
+        np.testing.assert_array_equal(hdul[0].data[1:3, 5:].compute(), values[1:3, 5:])
+
+
 def test_zarr_from_fsspec(
     tmp_path: Path, memory_url: tuple[str, np.ndarray[Any, Any]]
 ) -> None:
