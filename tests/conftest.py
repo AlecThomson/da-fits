@@ -26,6 +26,43 @@ def values_of(
     return rng.integers(info.min, info.max, shape, dtype=dtype, endpoint=True)
 
 
+def radio_header() -> fits.Header:
+    """A header for an image cube as a radio imager writes it."""
+    header = fits.Header()
+    cards: list[tuple[str, Any]] = [
+        ("CTYPE1", "RA---SIN"),
+        ("CRVAL1", 180.0),
+        ("CDELT1", -0.001),
+        ("CRPIX1", 8.0),
+        ("CUNIT1", "deg"),
+        ("CTYPE2", "DEC--SIN"),
+        ("CRVAL2", -30.0),
+        ("CDELT2", 0.001),
+        ("CRPIX2", 6.0),
+        ("CUNIT2", "deg"),
+        ("CTYPE3", "FREQ"),
+        ("CRVAL3", 1.4e9),
+        ("CDELT3", 1e6),
+        ("CRPIX3", 1.0),
+        ("CUNIT3", "Hz"),
+        ("CTYPE4", "STOKES"),
+        ("CRVAL4", 1.0),
+        ("CDELT4", 1.0),
+        ("CRPIX4", 1.0),
+        ("BUNIT", "Jy/beam"),
+        ("EQUINOX", 2000.0),
+        ("RADESYS", "FK5"),
+        ("SPECSYS", "LSRK"),
+        ("BMAJ", 0.01),
+        ("BMIN", 0.005),
+        ("BPA", 30.0),
+        ("DATE-OBS", "2020-01-01T00:00:00"),
+    ]
+    for keyword, value in cards:
+        header[keyword] = value
+    return header
+
+
 def read_image(
     path: str | Path,
     *args: int | str,

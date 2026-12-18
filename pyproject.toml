@@ -52,15 +52,21 @@ xarray = [
   "astropy>=8.0.3",
   "numpy>=2.0",
 ]
+xradio = [
+  # xradio's image module imports zarr, which only its zarr extra declares
+  "dafits[xarray,zarr]",
+  "xradio>=1.4; python_version<'3.15'",
+  # xradio needs DataTree, and older xarray refuses its engines' signatures
+  "xarray>=2024.11; python_version<'3.15'",
+]
 all = [
-  "dafits[zarr,remote,tables,xarray]",
+  "dafits[zarr,remote,tables,xarray,xradio]",
 ]
 
 [dependency-groups]
 dev = [
   "dafits[all]",
   "distributed",
-  "xradio>=1.4; python_version<'3.15'",
   "pytest>=6",
   "pytest-cov>=3",
   "pytest-xdist",
@@ -164,7 +170,7 @@ follow_imports = "skip"
 [[tool.mypy.overrides]]
 # dask's public API is largely untyped.
 module = ["dafits.chunks", "dafits.hdulist", "dafits.mirror", "dafits.tables",
-  "dafits.xarray", "dafits.zarr", "tests.*"]
+  "dafits.xarray", "dafits.xradio", "dafits.zarr", "tests.*"]
 disallow_untyped_calls = false
 warn_return_any = false
 

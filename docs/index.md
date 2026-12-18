@@ -15,8 +15,8 @@ pip install dafits
 ```
 
 Optional extras: `dafits[zarr]`, `dafits[remote]` (fsspec URLs),
-`dafits[tables]` (binary tables as dask DataFrames), `dafits[xarray]`, or
-`dafits[all]`.
+`dafits[tables]` (binary tables as dask DataFrames), `dafits[xarray]`,
+`dafits[xradio]` (FITS images as xradio image Datasets), or `dafits[all]`.
 
 ```{toctree}
 :maxdepth: 1
@@ -27,6 +27,7 @@ guide/writing
 guide/core
 guide/zarr
 guide/xarray
+guide/xradio
 guide/tables
 guide/upgrading
 ```

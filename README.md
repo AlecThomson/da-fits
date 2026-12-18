@@ -28,12 +28,12 @@ dafits.writeto("scaled.fits", cube * 2, header)
 ```
 
 Optional extras: `dafits[zarr]`, `dafits[remote]` (fsspec URLs),
-`dafits[tables]` (binary tables as dask DataFrames), `dafits[xarray]`, or
-`dafits[all]`.
+`dafits[tables]` (binary tables as dask DataFrames), `dafits[xarray]`,
+`dafits[xradio]` (FITS images as xradio image Datasets), or `dafits[all]`.
 
 The [documentation](https://da-fits.readthedocs.io) covers reading, writing
 (tile compression included), the building blocks in `dafits.core`, zarr,
-xarray and tables, and
+xarray, xradio and tables, and
 [upgrading from 2.x](https://da-fits.readthedocs.io/en/latest/guide/upgrading.html).
 
 ## Development

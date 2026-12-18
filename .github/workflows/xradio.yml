@@ -1,0 +1,78 @@
+name: xradio
+
+# dafits.xradio follows xradio's image data model, which is still settling.
+# This checks it against xradio's latest release and its main branch every
+# week, and on any change to the converter, so a change on either side shows.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+  pull_request:
+    paths:
+      - dafits/xradio.py
+      - tests/test_xradio.py
+      - .github/workflows/xradio.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_COLOR: 3
+
+jobs:
+  xradio:
+    name: Check against xradio ${{ matrix.xradio }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - xradio: release
+            requirement: xradio
+          - xradio: main
+            requirement: xradio @ git+https://github.com/casangi/xradio@main
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      # The lock file pins the xradio the main CI tests; replace it here
+      - name: Install dafits with the newest xradio
+        run: |
+          uv sync
+          uv pip install --upgrade-package xradio "${{ matrix.requirement }}"
+          uv pip show xradio
+
+      - name: Test the xradio converter
+        run: >-
+          uv run --no-sync pytest -ra tests/test_xradio.py
+          tests/test_interop.py::test_xradio_opens_dafits_writes
+
+  report:
+    name: Open an issue when the weekly check fails
+    runs-on: ubuntu-latest
+    needs: [xradio]
+    if: failure() && github.event_name == 'schedule'
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="The weekly xradio check failed"
+          number=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "It failed again: $RUN"
+          else
+            gh issue create --title "$title" --body "dafits.xradio no longer matches xradio's own reader: $RUN"
+          fi
