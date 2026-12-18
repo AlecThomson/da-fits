@@ -859,6 +859,7 @@ all = [
     { name = "pyarrow" },
     { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "xarray", version = "2026.12.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "xradio", marker = "python_full_version < '3.15'" },
     { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "zarr", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
@@ -877,6 +878,16 @@ xarray = [
     { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "xarray", version = "2026.12.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
+xradio = [
+    { name = "astropy" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "xarray", version = "2026.12.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "xradio", marker = "python_full_version < '3.15'" },
+    { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "zarr", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
 zarr = [
     { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "zarr", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -893,7 +904,6 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "ty" },
-    { name = "xradio", marker = "python_full_version < '3.15'" },
 ]
 docs = [
     { name = "dafits", extra = ["all"] },
@@ -913,6 +923,7 @@ requires-dist = [
     { name = "astropy", specifier = ">=7.0" },
     { name = "astropy", marker = "extra == 'all'", specifier = ">=8.0.3" },
     { name = "astropy", marker = "extra == 'xarray'", specifier = ">=8.0.3" },
+    { name = "astropy", marker = "extra == 'xradio'", specifier = ">=8.0.3" },
     { name = "dask", extras = ["array"], specifier = ">=2025.5" },
     { name = "dask", extras = ["dataframe"], marker = "extra == 'all'", specifier = ">=2025.5" },
     { name = "dask", extras = ["dataframe"], marker = "extra == 'tables'", specifier = ">=2025.5" },
@@ -921,16 +932,21 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "numpy", marker = "extra == 'all'", specifier = ">=2.0" },
     { name = "numpy", marker = "extra == 'xarray'", specifier = ">=2.0" },
+    { name = "numpy", marker = "extra == 'xradio'", specifier = ">=2.0" },
     { name = "pandas", marker = "extra == 'all'", specifier = ">=2.2.2" },
     { name = "pandas", marker = "extra == 'tables'", specifier = ">=2.2.2" },
     { name = "pyarrow", marker = "extra == 'all'", specifier = ">=16.1" },
     { name = "pyarrow", marker = "extra == 'tables'", specifier = ">=16.1" },
     { name = "xarray", marker = "extra == 'all'", specifier = ">=2024.6" },
     { name = "xarray", marker = "extra == 'xarray'", specifier = ">=2024.6" },
+    { name = "xarray", marker = "extra == 'xradio'", specifier = ">=2024.6" },
+    { name = "xradio", marker = "python_full_version < '3.15' and extra == 'all'", specifier = ">=1.4" },
+    { name = "xradio", marker = "python_full_version < '3.15' and extra == 'xradio'", specifier = ">=1.4" },
     { name = "zarr", marker = "extra == 'all'", specifier = ">=3" },
+    { name = "zarr", marker = "extra == 'xradio'", specifier = ">=3" },
     { name = "zarr", marker = "extra == 'zarr'", specifier = ">=3" },
 ]
-provides-extras = ["all", "remote", "tables", "xarray", "zarr"]
+provides-extras = ["all", "remote", "tables", "xarray", "xradio", "zarr"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -943,7 +959,6 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "ty" },
-    { name = "xradio", marker = "python_full_version < '3.15'", specifier = ">=1.4" },
 ]
 docs = [
     { name = "dafits", extras = ["all"] },
