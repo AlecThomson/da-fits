@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import dask.array as da
 import numpy as np
@@ -13,19 +14,21 @@ from astropy.io import fits
 from astropy.table import Table
 from dask.base import optimize
 
-import xarray as xr
-
 from .conftest import radio_header, read_image, values_of
 
+if TYPE_CHECKING:
+    from xarray import Dataset
+
+xr = pytest.importorskip("xarray")
 xradio_image = pytest.importorskip("xradio.image")
 dxradio = pytest.importorskip("dafits.xradio")
 
 AXIS_CARDS = ("CTYPE", "CRVAL", "CDELT", "CRPIX", "CUNIT")
 
 
-def open_with_xradio(path: Path) -> xr.Dataset:
+def open_with_xradio(path: Path) -> Dataset:
     """xradio's own reading of a plain FITS image, loaded."""
-    xds: xr.Dataset = xradio_image.open_image(str(path)).load()
+    xds: Dataset = xradio_image.open_image(str(path)).load()
     return xds
 
 

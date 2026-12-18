@@ -56,6 +56,8 @@ xradio = [
   # xradio's image module imports zarr, which only its zarr extra declares
   "dafits[xarray,zarr]",
   "xradio>=1.4; python_version<'3.15'",
+  # xradio needs DataTree, and older xarray refuses its engines' signatures
+  "xarray>=2024.11; python_version<'3.15'",
 ]
 all = [
   "dafits[zarr,remote,tables,xarray,xradio]",
