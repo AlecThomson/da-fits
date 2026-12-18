@@ -76,3 +76,10 @@ that runs downwards, adds one task per chunk.
 
 xradio's image data model is still settling, so a weekly CI job checks
 `to_xradio_image` against xradio's latest release and its main branch.
+
+## Writing
+
+dafits does not write xradio Datasets back to FITS yet. Only a private
+xradio function builds a FITS header from a Dataset, and dafits relies only
+on public xradio functions. Until xradio offers one, write with
+`xradio.image.write_image(xds, path, out_format="fits")`.
