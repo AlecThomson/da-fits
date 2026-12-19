@@ -40,6 +40,8 @@ jobs:
 
       - uses: astral-sh/setup-uv@v7
         with:
+          # Keep the downloaded wheels too, so a cache hit installs without PyPI
+          prune-cache: false
           enable-cache: true
           python-version: "3.13"
 

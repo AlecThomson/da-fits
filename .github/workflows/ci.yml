@@ -27,6 +27,8 @@ jobs:
       # The mypy and ty hooks run through uv
       - uses: astral-sh/setup-uv@v7
         with:
+          # Keep the downloaded wheels too, so a cache hit installs without PyPI
+          prune-cache: false
           enable-cache: true
           python-version: "3.13"
       - uses: j178/prek-action@v2
@@ -43,6 +45,8 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v7
         with:
+          # Keep the downloaded wheels too, so a cache hit installs without PyPI
+          prune-cache: false
           enable-cache: true
           python-version: "3.13"
       # The guide pages run as they build, so this also checks their examples
@@ -89,6 +93,8 @@ jobs:
 
       - uses: astral-sh/setup-uv@v7
         with:
+          # Keep the downloaded wheels too, so a cache hit installs without PyPI
+          prune-cache: false
           enable-cache: true
           python-version: ${{ steps.latest.outputs.version || matrix.python-version }}
 
@@ -121,6 +127,9 @@ jobs:
 
       - uses: astral-sh/setup-uv@v7
         with:
+          enable-cache: true
+          # Keep the downloaded wheels too, so a cache hit installs without PyPI
+          prune-cache: false
           python-version: "3.11"
 
       # Only dafits' own dependencies at their lowest: the dev tools stay
